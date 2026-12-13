@@ -23440,5 +23440,14 @@
   "f706aecb14cff5d5": ["Entrada: ", ["tokens"], ", ", ["cached"], " en caché"],
   "4dfea773d58f15a8": ["Entrada: ", ["tokens"]],
   "a9de1f058a7e1f55": ["Salida: ", ["tokens"]],
-  "eaf3beb8101eccd9": "Ninguna opción seleccionada"
+  "eaf3beb8101eccd9": "Ninguna opción seleccionada",
+  "1cecf4918358d178": "Automático",
+  "3ff1d4f419af7f8c": "Automático no pudo asignar este hilo",
+  "b12014ad479e8304": "El SO no respondió. Elige una máquina en el editor.",
+  "1c2605d8abc7c6ec": [
+    "Automático eligió ",
+    ["machine"],
+    ", que no puede ejecutarlo: esa máquina no está conectada o no tiene este proyecto o el proveedor seleccionado. Elige una máquina en el editor."
+  ],
+  "dc791558c51924ab": "El SO no eligió una máquina en dos minutos. Tu mensaje no se envió: envíalo de nuevo o elige una máquina en el editor."
 }

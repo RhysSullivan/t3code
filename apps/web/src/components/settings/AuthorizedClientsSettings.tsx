@@ -62,6 +62,7 @@ import {
 import { authEnvironment } from "~/state/auth";
 import { readEnvironmentScope } from "~/state/session";
 import { useManagedPolicy, usePrimaryManagedPolicy } from "~/state/managedPolicy";
+import { useOsEnvironments } from "~/state/osEnvironments";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { ManagedControl } from "../ManagedPolicy";
 import { openUseInAnotherApp } from "../mcp/useInAnotherAppDialogStore";
@@ -623,6 +624,8 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
 }: AuthorizedClientsHeaderActionProps) {
   const gt = useGT();
   const m = useMessages();
+  // Executor OS fork: devices reach T3 through the OS, so it makes no pairing links.
+  const osEnvironments = useOsEnvironments();
   const pairingDenial = managedCapabilityDenial(
     useManagedPolicy(environmentId),
     "remoteClients",
@@ -713,7 +716,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
       >
         {isRevokingOtherClients ? gt`Revoking…` : gt`Revoke others`}
       </Button>
-      {pairingDenial !== undefined ? (
+      {osEnvironments ? null : pairingDenial !== undefined ? (
         <ManagedControl reason={pairingDenial}>
           <Button size="xs-multiline" className="max-w-full" variant="default" disabled>
             <PlusIcon className="size-3" />
@@ -722,10 +725,10 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
         </ManagedControl>
       ) : null}
       <Dialog
-        open={dialogOpen && pairingDenial === undefined}
+        open={dialogOpen && pairingDenial === undefined && !osEnvironments}
         onOpenChange={handlePairingDialogOpenChange}
       >
-        {pairingDenial === undefined ? (
+        {pairingDenial === undefined && !osEnvironments ? (
           <DialogTrigger
             render={
               <Button size="xs-multiline" className="max-w-full" variant="default">

@@ -43,6 +43,10 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as OsEnvironments from "../os/OsEnvironments.ts";
+import * as OsKernel from "../os/OsKernel.ts";
+import * as OsPeerLinks from "../os/OsPeerLinks.ts";
+import * as OsUnits from "../os/OsUnits.ts";
 import * as PeerNameLookup from "./PeerNameLookup.ts";
 
 const PeerHttpApi = HttpApi.make(EnvironmentHttpApi.identifier)
@@ -86,7 +90,19 @@ export interface ResolvedPeerLink {
   readonly token: string;
   /** What the peer said it can do when it answered. */
   readonly capabilities: ExecutionEnvironmentCapabilities;
+  /** Executor OS fork: the OS's credential, which every request there carries instead of `token`. */
+  readonly requestHeaders?: Readonly<Record<string, string>>;
 }
+
+/** The credential every request to a resolved peer carries. */
+export const peerCredentialHeaders = (peer: ResolvedPeerLink): Readonly<Record<string, string>> =>
+  peer.requestHeaders ?? { authorization: `Bearer ${peer.token}` };
+
+/** Executor OS fork: a request carrying the OS's credential never follows a redirect. */
+export const guardPeerRedirects =
+  (peer: ResolvedPeerLink) =>
+  <A, E, R>(request: Effect.Effect<A, E, R>) =>
+    peer.requestHeaders === undefined ? request : OsUnits.refuseRedirects(request);
 
 /** What a link's session is called in the peer's Connections, before this environment's label. */
 export const LINK_CLIENT_NAME_PREFIX = "T3 Code · ";
@@ -872,4 +888,12 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(PeerLinks, make);
+// Executor OS fork: on the OS, links are the app's other units (`os/OsPeerLinks.ts`).
+export const layer = Layer.effect(
+  PeerLinks,
+  Effect.gen(function* () {
+    return (yield* OsKernel.osKernelConfig).enabled
+      ? PeerLinks.of(yield* OsPeerLinks.make)
+      : yield* make;
+  }),
+).pipe(Layer.provide(OsEnvironments.layer));

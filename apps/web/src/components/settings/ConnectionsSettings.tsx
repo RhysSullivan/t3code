@@ -57,6 +57,7 @@ import { LinkedEnvironmentsSettings } from "./LinkedEnvironmentsSettings";
 import { type AddEnvironmentPrefill, addEnvironmentPrefillAtom } from "~/state/linkedThreadView";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
+import { useOsEnvironments } from "~/state/osEnvironments";
 import { usePeerLinkHosts } from "~/state/peerLinks";
 import { LoadBalancingSettings } from "./LoadBalancingSettings";
 import { PullRequestRoutingSettings } from "./PullRequestRoutingSettings";
@@ -281,6 +282,8 @@ function ConnectionsSettingsContent({
   const { environments } = useEnvironments();
   const primaryEnvironment = usePrimaryEnvironment();
   const peerLinkHosts = usePeerLinkHosts();
+  // Executor OS fork: the OS lists and reaches the machines, so linking and pairing UI hides.
+  const osEnvironments = useOsEnvironments();
   const removeEnvironment = useAtomCommand(environmentCatalog.remove, { reportFailure: false });
   const setEnvironmentEnabled = useAtomCommand(environmentCatalog.setEnabled, {
     reportFailure: false,
@@ -397,7 +400,8 @@ function ConnectionsSettingsContent({
     setAddPrefill(target);
   };
   // The map is the page's main view where there is room; the list is its equivalent everywhere.
-  const roomForMap = useMediaQuery("md");
+  // The map is where machines are linked by hand, so the OS shows the list.
+  const roomForMap = useMediaQuery("md") && !osEnvironments;
   const [pickedEnvironmentsView, setPickedEnvironmentsView] = useState<"map" | "list" | null>(null);
   const environmentsView = roomForMap ? (pickedEnvironmentsView ?? "map") : "list";
   const [removingSavedEnvironmentId, setRemovingSavedEnvironmentId] =
@@ -1433,7 +1437,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             ) : canManageLocalBackend ? (
               renderDisabledNetworkAccessRow()
             ) : null}
-            {canReadRelay || canManageRelay ? (
+            {(canReadRelay || canManageRelay) && !osEnvironments ? (
               <CloudLinkRow
                 environmentId={accessEnvironmentId}
                 canReadRelay={canReadRelay}
@@ -1881,16 +1885,18 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
               <ServerUpdatesAction targets={savedServerUpdateTargets} variant="ghost-muted" />
             ) : null}
             {/* Actions on several machines at once, such as linking several, go here. */}
-            <AddEnvironmentDialog
-              key={addPrefill?.environmentId ?? "any"}
-              open={addBackendDialogOpen || addPrefill !== null}
-              prefill={addPrefill}
-              routeTarget={routeTarget}
-              error={savedBackendError}
-              savedEnvironments={savedEnvironments}
-              onOpenChange={handleAddBackendDialogOpenChange}
-              onErrorChange={setSavedBackendError}
-            />
+            {osEnvironments ? null : (
+              <AddEnvironmentDialog
+                key={addPrefill?.environmentId ?? "any"}
+                open={addBackendDialogOpen || addPrefill !== null}
+                prefill={addPrefill}
+                routeTarget={routeTarget}
+                error={savedBackendError}
+                savedEnvironments={savedEnvironments}
+                onOpenChange={handleAddBackendDialogOpenChange}
+                onErrorChange={setSavedBackendError}
+              />
+            )}
           </div>
         }
       >
@@ -1952,10 +1958,12 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 </Fragment>
               );
             })}
-            <CloudRemoteEnvironmentRows
-              primaryEnvironmentId={primaryEnvironmentId}
-              savedEnvironments={savedEnvironments}
-            />
+            {osEnvironments ? null : (
+              <CloudRemoteEnvironmentRows
+                primaryEnvironmentId={primaryEnvironmentId}
+                savedEnvironments={savedEnvironments}
+              />
+            )}
           </>
         )}
       </SettingsSection>
@@ -1971,7 +1979,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           }}
         />
       ) : null}
-      {environmentsView === "list"
+      {environmentsView === "list" && !osEnvironments
         ? peerLinkHosts.map((environment, index) => (
             <LinkedEnvironmentsSettings
               key={environment.environmentId}
@@ -1981,7 +1989,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             />
           ))
         : null}
-      <LoadBalancingSettings environments={loadBalancingEnvironments} />
+      {osEnvironments ? null : <LoadBalancingSettings environments={loadBalancingEnvironments} />}
       <PullRequestRoutingSettings environments={loadBalancingEnvironments} />
     </SettingsPageContainer>
   );

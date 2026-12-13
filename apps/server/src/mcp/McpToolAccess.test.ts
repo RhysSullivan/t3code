@@ -3,6 +3,7 @@ import {
   EnvironmentId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
+  OS_AUTO_ENVIRONMENT_ID,
   ProviderInstanceId,
   ProviderInteractionMode,
   RuntimeMode,
@@ -16,6 +17,7 @@ import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
+import * as OsEnvironments from "../os/OsEnvironments.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
@@ -360,6 +362,7 @@ const LinkedProbeToolkit = Toolkit.make(
   Tool.make("writes_threads", linkedProbe),
   Tool.make("starts_threads", linkedProbe),
   Tool.make("writes_environment", linkedProbe),
+  Tool.make("t3_thread_launch", linkedProbe),
 );
 /** Runs here, and tells whether `environmentId` reached the handler. */
 const ranHere = <P extends object>(params: P) =>
@@ -374,6 +377,7 @@ const linkedProbeServer = McpHttpServer.toolkitRegistration(
     writes_threads: McpToolAccess.writesThreads((input) => [input.threadId], ranHere),
     starts_threads: McpToolAccess.startsThreads((input) => input, ranHere, "stamped"),
     writes_environment: McpToolAccess.writesEnvironment(ranHere),
+    t3_thread_launch: McpToolAccess.startsThreads((input) => input, ranHere, "stamped"),
   }),
 ).pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
@@ -388,6 +392,21 @@ const linkedProbeServer = McpHttpServer.toolkitRegistration(
       call: (_scope, tool, environmentId) =>
         Effect.succeed({ ran: `${tool.name} in ${environmentId}` } as never),
     }),
+  ),
+  // Executor OS fork: places a thread's own work on the box; asked by no thread, it refuses.
+  Layer.provide(
+    Layer.succeed(
+      OsEnvironments.OsEnvironments,
+      OsEnvironments.OsEnvironments.of({
+        enabled: true,
+        list: Effect.succeed([]),
+        pick: (options) =>
+          options?.actor === undefined
+            ? Effect.fail(new OsEnvironments.OsEnvironmentsError({ message: "asked the OS" }))
+            : Effect.succeed({ environmentId: box, label: "Box" }),
+        trustedOrigins: { has: () => false },
+      }),
+    ),
   ),
 );
 
@@ -427,6 +446,21 @@ it.effect.each([
     supervised,
     { environmentId: here, threadId: fullAccessThreadId },
     "runtime_mode_escalation_denied",
+  ],
+
+  // Executor OS fork: "auto" places only a new thread, and only for a caller who may start one.
+  ["writes", supervised, { environmentId: OS_AUTO_ENVIRONMENT_ID }, "invalid_request"],
+  [
+    "t3_thread_launch",
+    readOnlyClient,
+    { environmentId: OS_AUTO_ENVIRONMENT_ID },
+    "capability_denied",
+  ],
+  [
+    "t3_thread_launch",
+    supervised,
+    { environmentId: OS_AUTO_ENVIRONMENT_ID },
+    "t3_thread_launch in environment-box",
   ],
 ] as const)("a linked %s from %o with %o: %s", ([tool, scope, args, expected]) =>
   call(tool, scope, args).pipe(

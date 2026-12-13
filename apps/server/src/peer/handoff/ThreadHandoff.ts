@@ -563,10 +563,13 @@ const make = Effect.gen(function* () {
     const response = yield* httpClient
       .execute(
         HttpClientRequest.post(`${resolved.url}${prepared.relativeUrl}`).pipe(
+          // Executor OS fork: the upload URL is signed, but the OS still asks who is calling.
+          HttpClientRequest.setHeaders(resolved.requestHeaders ?? {}),
           HttpClientRequest.setBody(HttpBody.uint8Array(bytes, "application/x-git-bundle")),
         ),
       )
       .pipe(
+        PeerLinks.guardPeerRedirects(resolved),
         Effect.mapError(
           () =>
             // oxlint-disable-next-line t3code/require-error-cause -- the request error names the signed upload URL

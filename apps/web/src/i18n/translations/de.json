@@ -23511,5 +23511,14 @@
   "f706aecb14cff5d5": ["Eingabe: ", ["tokens"], ", ", ["cached"], " im Cache"],
   "4dfea773d58f15a8": ["Eingabe: ", ["tokens"]],
   "a9de1f058a7e1f55": ["Ausgabe: ", ["tokens"]],
-  "eaf3beb8101eccd9": "Nichts ausgewählt"
+  "eaf3beb8101eccd9": "Nichts ausgewählt",
+  "1cecf4918358d178": "Automatisch",
+  "3ff1d4f419af7f8c": "Automatisch konnte diesen Thread nicht zuweisen",
+  "b12014ad479e8304": "Das OS hat nicht geantwortet. Wähle im Composer eine Maschine aus.",
+  "1c2605d8abc7c6ec": [
+    "Automatisch hat ",
+    ["machine"],
+    " gewählt, die ihn nicht ausführen kann: Die Maschine ist nicht verbunden oder hat dieses Projekt oder den gewählten Anbieter nicht. Wähle im Composer eine Maschine aus."
+  ],
+  "dc791558c51924ab": "Das OS hat innerhalb von zwei Minuten keine Maschine gewählt. Deine Nachricht wurde nicht gesendet: Sende sie erneut oder wähle im Composer eine Maschine aus."
 }

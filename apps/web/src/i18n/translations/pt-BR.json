@@ -23449,5 +23449,14 @@
   "f706aecb14cff5d5": ["Entrada: ", ["tokens"], ", ", ["cached"], " em cache"],
   "4dfea773d58f15a8": ["Entrada: ", ["tokens"]],
   "a9de1f058a7e1f55": ["Saída: ", ["tokens"]],
-  "eaf3beb8101eccd9": "Nenhuma opção selecionada"
+  "eaf3beb8101eccd9": "Nenhuma opção selecionada",
+  "1cecf4918358d178": "Automático",
+  "3ff1d4f419af7f8c": "Automático não conseguiu posicionar esta conversa",
+  "b12014ad479e8304": "O SO não respondeu. Escolha uma máquina no editor.",
+  "1c2605d8abc7c6ec": [
+    "Automático escolheu ",
+    ["machine"],
+    ", que não pode executá-la: essa máquina não está conectada ou não tem este projeto ou o provedor selecionado. Escolha uma máquina no editor."
+  ],
+  "dc791558c51924ab": "O SO não escolheu uma máquina em dois minutos. Sua mensagem não foi enviada: envie de novo ou escolha uma máquina no editor."
 }

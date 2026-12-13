@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 
 import {
   BearerConnectionTarget,
+  OsConnectionTarget,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,
@@ -92,6 +93,14 @@ export class PrimaryConnectionRegistration extends Schema.TaggedClass<PrimaryCon
   },
 ) {}
 
+/** Executor OS fork: an OS worker the primary environment lists. */
+export class OsConnectionRegistration extends Schema.TaggedClass<OsConnectionRegistration>()(
+  "OsConnectionRegistration",
+  {
+    target: OsConnectionTarget,
+  },
+) {}
+
 export class RelayConnectionRegistration extends Schema.TaggedClass<RelayConnectionRegistration>()(
   "RelayConnectionRegistration",
   {
@@ -134,14 +143,16 @@ export type ConnectionRegistration = typeof ConnectionRegistration.Type;
 export const PlatformConnectionRegistration = Schema.Union([
   PrimaryConnectionRegistration,
   BearerConnectionRegistration,
+  OsConnectionRegistration,
 ]);
 export type PlatformConnectionRegistration = typeof PlatformConnectionRegistration.Type;
 
 export function connectionRegistrationCatalogEntry(
-  registration: ConnectionRegistration | PrimaryConnectionRegistration,
+  registration: ConnectionRegistration | PrimaryConnectionRegistration | OsConnectionRegistration,
 ): ConnectionCatalogEntry {
   switch (registration._tag) {
     case "PrimaryConnectionRegistration":
+    case "OsConnectionRegistration":
     case "RelayConnectionRegistration":
       return {
         target: registration.target,

@@ -11,6 +11,7 @@ import { useState } from "react";
 
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { useEnvironmentMachines } from "~/state/environments";
+import { useOsEnvironments } from "~/state/osEnvironments";
 import { useEnvironmentQuery } from "~/state/query";
 import { threadHandoffDialog, threadHandoffEnvironment } from "~/state/threadHandoff";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -51,6 +52,8 @@ function ThreadHandoffDialog({
 }) {
   const gt = useGT();
   const view = useOwnerWindow();
+  // Executor OS fork: the OS links machines, so there is nothing to link in Settings.
+  const osEnvironments = useOsEnvironments();
   const machines = useEnvironmentMachines();
   const targets = useEnvironmentQuery(
     threadHandoffEnvironment.options({
@@ -127,16 +130,18 @@ function ThreadHandoffDialog({
           ) : options.length === 0 ? (
             <p className="text-muted-foreground text-sm">
               {gt`This machine has no linked machines.`}{" "}
-              <Link
-                to="/settings/connections"
-                className="underline"
-                onClick={() => {
-                  if (view !== window) void window.desktopBridge?.revealWindow();
-                  onClose();
-                }}
-              >
-                {gt`Link one in Settings`}
-              </Link>
+              {osEnvironments ? null : (
+                <Link
+                  to="/settings/connections"
+                  className="underline"
+                  onClick={() => {
+                    if (view !== window) void window.desktopBridge?.revealWindow();
+                    onClose();
+                  }}
+                >
+                  {gt`Link one in Settings`}
+                </Link>
+              )}
             </p>
           ) : (
             <RadioGroup

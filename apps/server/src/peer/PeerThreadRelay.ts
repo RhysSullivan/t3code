@@ -179,10 +179,11 @@ const make = Effect.gen(function* () {
     const response = yield* HttpClient.withScope(httpClient)
       .execute(
         HttpClientRequest.get(`${resolved.url}${route}?${query}`).pipe(
-          HttpClientRequest.setHeaders({ authorization: `Bearer ${resolved.token}` }),
+          HttpClientRequest.setHeaders(PeerLinks.peerCredentialHeaders(resolved)),
         ),
       )
       .pipe(
+        PeerLinks.guardPeerRedirects(resolved),
         // Bounds the headers only: an open stream stays quiet for as long as the thread does.
         Effect.timeout(timeout),
         // Not recorded: listing checks again whether the peer answers.

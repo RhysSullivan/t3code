@@ -8,6 +8,7 @@ import {
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
+  OS_AUTO_ENVIRONMENT_ID,
   type PeerLinkError,
   RuntimeMode,
 } from "@t3tools/contracts";
@@ -33,6 +34,7 @@ import {
 } from "../mcp/threadAccess.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
+import * as OsEnvironments from "../os/OsEnvironments.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 
 type Scope = McpInvocationContext.McpInvocationScope;
@@ -96,6 +98,49 @@ const linkStorageFailure = (error: PeerLinkError) =>
 /** The linked environment a call names, or nothing when it names this one. */
 export const remoteTarget = (scope: Scope, environmentId: EnvironmentId | undefined) =>
   environmentId === scope.environmentId ? undefined : environmentId;
+
+/** Executor OS fork: the OS's machines when `environmentId` is "auto" here, which asks the OS where a new thread runs. */
+export const osAutoPlacement = Effect.fn("PeerForwarding.osAutoPlacement")(function* (
+  environmentId: EnvironmentId | undefined,
+) {
+  if (environmentId !== OS_AUTO_ENVIRONMENT_ID) return Option.none();
+  return Option.filter(
+    yield* Effect.serviceOption(OsEnvironments.OsEnvironments),
+    (environments) => environments.enabled,
+  );
+});
+
+/** Executor OS fork: "auto" names no machine, so it may only place a thread that does not exist yet. */
+export const autoPlacesNewThreadsOnly = (toolName: string) =>
+  new OrchestratorMcpFailure({
+    code: "invalid_request",
+    message: `environmentId "${OS_AUTO_ENVIRONMENT_ID}" asks the OS where a new thread runs, so only t3_thread_launch and delegate_task take it. ${toolName} acts on something that already exists: pass the environmentId it is on.`,
+  });
+
+/**
+ * Executor OS fork: asks the OS placement policy where a new thread runs, once the caller may start
+ * it there. `remoteTarget` of the pick: undefined when the policy chose this environment.
+ */
+export const placeNewThread = Effect.fn("PeerForwarding.placeNewThread")(function* (
+  scope: Scope,
+  environments: OsEnvironments.OsEnvironments["Service"],
+  clientRequestId: string | undefined,
+) {
+  const picked = yield* environments
+    .pick({
+      ...(scope.thread === undefined ? {} : { actor: scope.thread.threadId }),
+      ...(clientRequestId === undefined
+        ? {}
+        : { requestKey: `${scope.requestNamespace}\n${clientRequestId}` }),
+    })
+    .pipe(
+      Effect.mapError(
+        (error) =>
+          new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
+      ),
+    );
+  return remoteTarget(scope, picked.environmentId);
+});
 
 // Older peers reject beforePosition during parameter validation.
 const BEFORE_POSITION_REFUSAL =
@@ -292,6 +337,11 @@ const make = Effect.gen(function* () {
    */
   const NOT_LISTED =
     "Not listed: not linked yet. Call t3_environment_link with a hint from the user's words.";
+  const osEnvironments = yield* Effect.serviceOption(OsEnvironments.OsEnvironments);
+  // Executor OS fork: the OS supplies every machine, so none is linked by hand.
+  const notListed = Option.exists(osEnvironments, (environments) => environments.enabled)
+    ? `Every machine the Executor OS runs this app on is listed. Pass environmentId "${OS_AUTO_ENVIRONMENT_ID}" to let the OS placement policy choose one.`
+    : NOT_LISTED;
 
   const listLinks: PeerForwarding["Service"]["links"] = Effect.fn("PeerForwarding.listLinks")(
     function* (scope) {
@@ -308,7 +358,7 @@ const make = Effect.gen(function* () {
           expiresAt: DateTime.formatIso(link.expiresAt),
           lastError: link.lastError,
         })),
-        notListed: NOT_LISTED,
+        notListed,
       };
     },
   );

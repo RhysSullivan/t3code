@@ -443,6 +443,9 @@ const linksUnavailable = new OrchestratorMcpFailure({
   message: "This environment cannot reach linked environments.",
 });
 
+/** Executor OS fork: the routed tools that make a thread, so `auto` may place them. */
+const PLACES_NEW_THREAD: ReadonlySet<string> = new Set(["t3_thread_launch"]);
+
 const THREAD_ONLY = new Set<unknown>([
   McpInvocationContext.hiddenFromOutsideClients,
   McpInvocationContext.hiddenWithoutBackgroundWait,
@@ -487,14 +490,26 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
     handlers[name] = ({ environmentId, ...params }: { readonly environmentId?: EnvironmentId }) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
-        const target = PeerForwarding.remoteTarget(scope, environmentId);
-        if (target === undefined) return yield* here(params);
+        // Executor OS fork: "auto" places a new thread, after the caller may start one elsewhere.
+        const auto = yield* PeerForwarding.osAutoPlacement(environmentId);
+        if (Option.isSome(auto) && !PLACES_NEW_THREAD.has(name))
+          return yield* PeerForwarding.autoPlacesNewThreadsOnly(name);
+        const named = PeerForwarding.remoteTarget(scope, environmentId);
+        if (Option.isNone(auto) && named === undefined) return yield* here(params);
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
+        const target = Option.isSome(auto)
+          ? yield* PeerForwarding.placeNewThread(
+              scope,
+              auto.value,
+              (params as { readonly clientRequestId?: string }).clientRequestId,
+            )
+          : named;
+        if (target === undefined) return yield* here(params);
         const result = yield* forwarding.value.call(scope, tool, target, {
           ...params,
-          environmentId,
+          environmentId: target,
         });
         return forwarded === undefined ? result : yield* forwarded(params, target, result);
       });

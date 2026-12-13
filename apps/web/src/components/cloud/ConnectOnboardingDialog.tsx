@@ -29,6 +29,7 @@ import {
   usePrimaryEnvironmentId,
 } from "~/state/environments";
 import { usePrimaryManagedPolicy } from "~/state/managedPolicy";
+import { useOsEnvironments } from "~/state/osEnvironments";
 import {
   environmentSession,
   readEnvironmentCanConfigureRelay,
@@ -53,7 +54,9 @@ import { toastManager } from "../ui/toast";
 import { WizardSteps, WizardPopup, WizardHeader, WizardPanel, WizardFooter } from "../ui/wizard";
 
 export function ConnectOnboardingDialog() {
-  if (!hasCloudPublicConfig()) return null;
+  // Executor OS fork: other devices reach this machine through the OS, not T3 Connect.
+  const osEnvironments = useOsEnvironments();
+  if (!hasCloudPublicConfig() || osEnvironments) return null;
 
   return <ConfiguredConnectOnboardingDialog />;
 }

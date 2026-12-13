@@ -24,6 +24,7 @@ import { CheckIcon, LockIcon, MinusIcon, MonitorUpIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { mintPairingCodeOn } from "~/state/peerPairingCode";
+import { useOsEnvironments } from "~/state/osEnvironments";
 import { peerLinkEnvironment, useLinkableMachines } from "~/state/peerLinks";
 import { useEnvironmentQuery } from "~/state/query";
 import { useEnvironmentsWithScope } from "~/state/session";
@@ -96,8 +97,11 @@ function PendingHandoffRequest(props: {
   const mayLink = useEnvironmentsWithScope(candidates, AuthAccessWriteScope);
   // Linking is changed on this thread's machine too, which this session may not be allowed to.
   const mayLinkHere = useAtomValue(peerLinkEnvironment.link.permissionAtom(props.environmentId));
+  // Executor OS fork: the OS links every machine; nothing is linked from here.
+  const osEnvironments = useOsEnvironments();
   const linkable = candidates.filter(
     (machine) =>
+      !osEnvironments &&
       targets.data !== null &&
       mayLinkHere &&
       mayLink.has(machine.environmentId) &&

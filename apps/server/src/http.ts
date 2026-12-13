@@ -55,6 +55,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { OtlpTracer, OtlpSerialization } from "effect/observability";
 
 import * as ServerConfig from "./config.ts";
+import * as OsEnvironments from "./os/OsEnvironments.ts";
 import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
 import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.ts";
 import { statMediaFile, streamMediaFile, type OpenMediaFile } from "./assets/MediaFile.ts";
@@ -510,6 +511,21 @@ export const layerBrowserApiCors = Layer.unwrap(
           maxAge: 600,
         })
       : undefined;
+    // Executor OS fork: the base's page calls this unit with its cookie for this unit's address.
+    const osOrigins = Option.map(
+      yield* Effect.serviceOption(OsEnvironments.OsEnvironments),
+      (environments) => environments.trustedOrigins,
+    );
+    const osCors = Option.map(osOrigins, (origins) =>
+      HttpMiddleware.cors({
+        allowedOrigins: (origin) => origins.has(origin),
+        credentials: true,
+        allowedMethods: browserApiCorsAllowedMethods,
+        allowedHeaders: browserApiCorsAllowedHeaders,
+        exposedHeaders: browserApiCorsExposedHeaders,
+        maxAge: 600,
+      }),
+    );
     return HttpRouter.middleware(
       (httpEffect) => {
         const withWildcardCors = wildcardCors(httpEffect);
@@ -517,6 +533,14 @@ export const layerBrowserApiCors = Layer.unwrap(
         return Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
           const path = request.url.split("?", 1)[0];
           if (path === MCP_HTTP_PATH || path?.startsWith(`${MCP_HTTP_PATH}/up/`)) return httpEffect;
+          const origin = request.headers.origin;
+          if (
+            origin !== undefined &&
+            Option.isSome(osCors) &&
+            Option.exists(osOrigins, (origins) => origins.has(origin))
+          ) {
+            return osCors.value(httpEffect);
+          }
           if (!withDevCors) return withWildcardCors;
           if (request.headers.origin !== undefined) return withDevCors;
           if (request.method === "OPTIONS") {
@@ -548,7 +572,7 @@ function resolveDevRedirectUrl(devUrl: URL, requestUrl: URL): string {
   return redirectUrl.toString();
 }
 
-const authenticateRawRouteWithScope =
+export const authenticateRawRouteWithScope =
   /* Request instrumentation already owns the span; keep this helper in that context. */
   Effect.fnUntraced(function* (
     scope: typeof AuthOrchestrationReadScope | typeof AuthOrchestrationOperateScope,
