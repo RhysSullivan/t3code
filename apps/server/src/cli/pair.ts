@@ -47,7 +47,7 @@ import {
   resolveHeadlessConnectionString,
 } from "../startupAccess.ts";
 import { authScopesFlag } from "./authScopes.ts";
-import { baseDirFlag, DurationFromString } from "./config.ts";
+import { baseDirFlag, DurationFromString, resolveSecretsRoot } from "./config.ts";
 import { hostShellWord, resolveHostCliCommand } from "./invocation.ts";
 
 const WELL_KNOWN_ENVIRONMENT_PATH = "/.well-known/t3/environment";
@@ -342,7 +342,7 @@ const makePairServerConfig = Effect.fn(function* (input: {
   const derivedPaths = yield* ServerConfig.deriveServerPaths(
     baseDir,
     variant === "dev" ? DEV_VARIANT_PLACEHOLDER_URL : undefined,
-    {},
+    { secretsRoot: yield* resolveSecretsRoot(Option.none(), baseDir) },
   );
   return ServerConfig.make({
     logLevel: input.logLevel,

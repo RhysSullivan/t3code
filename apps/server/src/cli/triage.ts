@@ -19,7 +19,7 @@ import * as ServerConfig from "../config.ts";
 import { resolveBaseDir } from "../os-jank.ts";
 import { buildTriageLaunchPrompt } from "../triage/triagePrompt.ts";
 import { describeServerProcess, writeTriageSession } from "../triage/triageSession.ts";
-import { baseDirFlag } from "./config.ts";
+import { baseDirFlag, resolveSecretsRoot } from "./config.ts";
 import { interactiveStdin } from "./consoleStdin.ts";
 import { resolveCliCommand } from "./invocation.ts";
 
@@ -214,7 +214,9 @@ export const triageCommand = Command.make("triage", {
       const explicitBaseDir = Option.getOrUndefined(flags.baseDir);
       const envHome = yield* Config.String("T3CODE_HOME").pipe(Config.option);
       const baseDir = yield* resolveBaseDir(explicitBaseDir ?? Option.getOrUndefined(envHome));
-      const paths = yield* ServerConfig.deriveServerPaths(baseDir, undefined, {});
+      const paths = yield* ServerConfig.deriveServerPaths(baseDir, undefined, {
+        secretsRoot: yield* resolveSecretsRoot(Option.none(), baseDir),
+      });
 
       const session = yield* writeTriageSession({
         baseDir,

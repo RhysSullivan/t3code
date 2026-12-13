@@ -35,7 +35,7 @@ import { deriveServerPaths } from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { acquireServerOwnership } from "../serverOwnership.ts";
 import { resolveLocalOrigin } from "../startupAccess.ts";
-import { resolveServerConfig } from "./config.ts";
+import { resolveSecretsRoot, resolveServerConfig } from "./config.ts";
 
 const deriveExplicitServerPaths = (baseDir: string, devUrl: URL | undefined) =>
   deriveServerPaths(baseDir, devUrl, { baseDirIsExplicit: true });
@@ -434,6 +434,82 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     tailscaleServePort: Option.none<number>(),
     lan: Option.none<boolean>(),
   });
+
+  it.effect(
+    "keeps secrets and browser profiles out of the base dir when given a secrets root",
+    () =>
+      Effect.gen(function* () {
+        const { join } = yield* Path.Path;
+        const baseDir = join(NodeOS.tmpdir(), "t3-cli-config-secrets-base");
+        const resolve = (
+          flag: Option.Option<string>,
+          env: Record<string, string> = { T3CODE_SECRETS_DIR: "/srv/t3-state" },
+        ) =>
+          resolveServerConfig({ ...minimalWebFlags(baseDir), secretsDir: flag }, Option.none(), {
+            prepareDirectories: false,
+          }).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                ConfigProvider.layer(ConfigProvider.fromEnv({ env })),
+                NetService.layer,
+              ),
+            ),
+          );
+
+        const fromEnv = yield* resolve(Option.none());
+        expect(fromEnv.secretsDir).toBe("/srv/t3-state/userdata/secrets");
+        expect(fromEnv.serverBrowserProfilesDir).toBe(
+          "/srv/t3-state/userdata/server-browser/profiles",
+        );
+        expect(fromEnv.settingsPath).toBe(join(baseDir, "userdata", "settings.json"));
+        expect((yield* resolve(Option.some("/srv/flag"))).secretsDir).toBe(
+          "/srv/flag/userdata/secrets",
+        );
+        // A later command without the variable opens the same store, not a new one in the base dir.
+        expect((yield* resolve(Option.none(), {})).secretsDir).toBe("/srv/flag/userdata/secrets");
+        // Device hub and daemon tokens follow the secrets.
+        expect(fromEnv.secretStateDir).toBe("/srv/t3-state/userdata");
+      }),
+  );
+
+  it.effect("refuses a secrets root that would put secrets back in the base dir", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { join } = yield* Path.Path;
+      const scratch = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-secrets-root-" });
+      const baseDir = join(scratch, "base");
+      const pointer = join(baseDir, "secrets-root");
+      yield* fs.writeFileString(join(scratch, "elsewhere"), join(scratch, "planted"));
+      const resolve = (flag: Option.Option<string>, dir = baseDir) =>
+        resolveSecretsRoot(flag, dir).pipe(
+          Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
+          Effect.result,
+        );
+
+      expect(yield* resolve(Option.some(join(scratch, "private")))).toEqual(
+        Result.succeed(join(scratch, "private")),
+      );
+      expect(yield* resolve(Option.none())).toEqual(Result.succeed(join(scratch, "private")));
+      expect(Result.isFailure(yield* resolve(Option.some(join(baseDir, "secrets"))))).toBe(true);
+
+      for (const tamper of [
+        fs.writeFileString(pointer, join(baseDir, "userdata")),
+        fs.symlink(join(scratch, "elsewhere"), pointer),
+        fs.makeDirectory(pointer),
+      ]) {
+        yield* fs.remove(pointer, { recursive: true, force: true });
+        yield* tamper;
+        expect(Result.isFailure(yield* resolve(Option.none()))).toBe(true);
+      }
+
+      // A pointer that cannot be recorded fails the command instead of being skipped.
+      const fileAsBase = join(scratch, "file");
+      yield* fs.writeFileString(fileAsBase, "");
+      expect(
+        Result.isFailure(yield* resolve(Option.some(join(scratch, "private")), fileAsBase)),
+      ).toBe(true);
+    }),
+  );
 
   it.effect("binds, selects a port for and announces 127.0.0.1 when the host is localhost", () =>
     Effect.gen(function* () {

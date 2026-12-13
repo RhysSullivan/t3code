@@ -1573,7 +1573,7 @@ export const make = Effect.gen(function* () {
   ]);
   const digest = yield* Digest.Digest;
   const configPath = (hostId: DeviceHostId, deviceId?: DeviceId) =>
-    agentDeviceConfigPath(config.stateDir, hostId, path, deviceId).pipe(
+    agentDeviceConfigPath(config.secretStateDir, hostId, path, deviceId).pipe(
       Effect.provideService(Digest.Digest, digest),
     );
   const configureAgent = Effect.fn("DeviceService.configureAgent")(

@@ -258,7 +258,7 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
   const hostId = config.id;
   const gateway = config.gatewayUrl.replace(/\/$/, "");
   const agentDeviceUrl = `${gateway}/v1/agent-device`;
-  const hostDir = path.join(server.stateDir, "device", "simlock", hostId);
+  const hostDir = path.join(server.secretStateDir, "device", "simlock", hostId);
   const leases = new Map<string, Lease>();
   let starting = 0;
   // Bumped by every stop, so an open that finishes after one returns its lease instead of keeping it.
