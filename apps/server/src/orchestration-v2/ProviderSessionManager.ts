@@ -57,6 +57,7 @@ import {
 import * as DocumentText from "../provider/DocumentText.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import * as OsKernel from "../os/OsKernel.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -519,14 +520,19 @@ export const layerWithOptions = (
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
+      const osEnabled = (yield* OsKernel.osKernelConfig.pipe(Effect.orDie)).enabled;
       const withEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
       )(function* (threadId: ThreadId, tools: McpProviderSessionTools) {
         const names = environmentReferenceNames(tools.servers);
         if (names.length === 0) return tools;
         const environment = yield* HostProcess.Environment;
+        // Under the OS, servers can name the session's thread, which the kernel records as actor.
+        const thread: Partial<Record<string, string>> = osEnabled
+          ? { [PortScanner.AGENT_THREAD_ENV]: threadId }
+          : {};
         // Read each time, so a token rotated in the shell profile reaches the next session.
-        const unset = names.filter((name) => environment[name] === undefined);
+        const unset = names.filter((name) => (thread[name] ?? environment[name]) === undefined);
         const shell: Partial<Record<string, string>> =
           unset.length === 0 || Option.isNone(spawner)
             ? {}
@@ -535,7 +541,7 @@ export const layerWithOptions = (
               );
         const expanded = expandEnvironmentReferences(
           tools.servers,
-          (name) => environment[name] ?? shell[name],
+          (name) => thread[name] ?? environment[name] ?? shell[name],
         );
         if (expanded.missing.length > 0) {
           yield* Effect.logWarning("Left out MCP servers whose environment variables aren't set.", {
