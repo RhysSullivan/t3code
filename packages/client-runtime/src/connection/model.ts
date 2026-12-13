@@ -18,6 +18,20 @@ export class PrimaryConnectionTarget extends Schema.TaggedClass<PrimaryConnectio
   },
 ) {}
 
+/**
+ * Executor OS fork: an environment the OS serves at another origin. The platform
+ * manages it (not removable, not saved), and the browser's cookie for that
+ * origin authenticates it, as for the primary. It is not this machine.
+ */
+export class OsConnectionTarget extends Schema.TaggedClass<OsConnectionTarget>()(
+  "OsConnectionTarget",
+  {
+    ...ConnectionTargetBase,
+    httpBaseUrl: Schema.String,
+    wsBaseUrl: Schema.String,
+  },
+) {}
+
 export class BearerConnectionTarget extends Schema.TaggedClass<BearerConnectionTarget>()(
   "BearerConnectionTarget",
   {
@@ -43,6 +57,7 @@ export class SshConnectionTarget extends Schema.TaggedClass<SshConnectionTarget>
 
 export const ConnectionTarget = Schema.Union([
   PrimaryConnectionTarget,
+  OsConnectionTarget,
   BearerConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,

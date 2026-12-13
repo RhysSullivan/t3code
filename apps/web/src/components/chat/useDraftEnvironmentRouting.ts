@@ -1,6 +1,7 @@
 import { msg, useGT } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
+import { useAtomValue } from "@effect/atom-react";
 import { useLoadBalancedEnvironment } from "../../hooks/useLoadBalancedEnvironment";
 import { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvironments";
 import { useScratchProject } from "../../hooks/useScratchProject";
@@ -46,6 +47,11 @@ import { vcsEnvironment } from "../../state/vcs";
 import { resolveDefaultWorktreeBaseBranch } from "../BranchToolbar.logic";
 import { seedDraftModelSelection } from "../../lib/seedDraftModelSelection";
 import { draftFanoutSelectionsAtom } from "./chatViewSend";
+import {
+  osPrimaryHttpBaseUrlAtom,
+  pickOsEnvironment,
+  useOsEnvironments,
+} from "../../state/osEnvironments";
 
 interface DraftEnvironmentRoutingInput {
   readonly draftId: DraftId | null;
@@ -135,14 +141,20 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   const allProjects = useProjects();
   const readRefs = useAtomCommand(vcsEnvironment.readRefs, { reportFailure: false });
   const { openScratchProject } = useScratchProject();
-  const needsLoadBalancing = automaticEnvironment && !draftThread?.loadBalancedEnvironmentId;
+  // Executor OS fork: "Auto" asks the OS placement policy once per send, so a draft has no live
+  // pick to wait for, and client weights and host polling do not apply.
+  const osEnvironments = useOsEnvironments();
+  const osPickBaseUrl = useAtomValue(osPrimaryHttpBaseUrlAtom);
+  const needsLoadBalancing =
+    automaticEnvironment && !osEnvironments && !draftThread?.loadBalancedEnvironmentId;
   const loadBalancingCandidates = automaticEnvironment
     ? logicalProjectEnvironments
         .filter((candidate) => {
           const environment = environmentById.get(candidate.environmentId);
           return (
             environment?.connection.phase === "connected" &&
-            (loadBalancingSettings.loadBalancingWeights[candidate.environmentId] ?? 50) > 0 &&
+            (osEnvironments ||
+              (loadBalancingSettings.loadBalancingWeights[candidate.environmentId] ?? 50) > 0) &&
             referencedThreadContexts.every(
               (record) => record.environmentId === candidate.environmentId,
             ) &&
@@ -217,12 +229,30 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     return result._tag === "Success" ? resolveDefaultWorktreeBaseBranch(result.value.refs) : null;
   };
   const readWorktreeBaseStable = useStableCallback(readWorktreeBase);
+  /** The OS placement for this send, or null after a toast that says why there is none. */
+  const pickOsEnvironmentForSend = async (): Promise<EnvironmentId | null> => {
+    const picked: Awaited<ReturnType<typeof pickOsEnvironment>> =
+      osPickBaseUrl === null
+        ? { ok: false, message: null }
+        : await pickOsEnvironment(osPickBaseUrl);
+    if (picked.ok) return picked.pick.environmentId;
+    toastManager.add({
+      type: "warning",
+      title: gt`Auto could not place this thread`,
+      description:
+        picked.message ??
+        (picked.timedOut === true
+          ? gt`The OS did not choose a machine within two minutes. Your message was not sent: send it again, or choose a machine in the composer.`
+          : gt`The OS did not answer. Choose a machine in the composer.`),
+    });
+    return null;
+  };
   const refreshBeforeSend = () => {
     if (
       !automaticEnvironment ||
       !draftId ||
-      !draftThread?.loadBalancedEnvironmentId ||
-      draftThread.promotedTo ||
+      (!osEnvironments && !draftThread?.loadBalancedEnvironmentId) ||
+      draftThread?.promotedTo ||
       composerHasAttachments
     )
       return null;
@@ -260,12 +290,31 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         ? current
         : null;
     };
-    return loadBalancing.refreshSelection(loadBalancingCandidates).then(async (environmentId) => {
+    const selection = osEnvironments
+      ? pickOsEnvironmentForSend()
+      : loadBalancing.refreshSelection(loadBalancingCandidates);
+    return selection.then(async (environmentId) => {
       const current = readCurrentRouting();
       if (!current) return false;
+      // The OS pick already said why it failed.
+      if (osEnvironments && environmentId === null) return false;
       const target = current.input.logicalProjectEnvironments.find(
-        (candidate) => candidate.environmentId === environmentId,
+        (candidate) =>
+          candidate.environmentId === environmentId &&
+          (!osEnvironments || loadBalancingCandidates.includes(candidate.environmentId)),
       );
+      if (osEnvironments && !target?.projectId) {
+        const label =
+          (environmentId === null ? undefined : environmentById.get(environmentId)?.label) ??
+          environmentId ??
+          "";
+        toastManager.add({
+          type: "warning",
+          title: gt`Auto could not place this thread`,
+          description: gt`Auto chose ${{ machine: label }}, which cannot run it: that machine is not connected, or lacks this project or the selected provider. Choose a machine in the composer.`,
+        });
+        return false;
+      }
       if (!target?.projectId) {
         toastManager.add({
           type: "warning",
@@ -431,9 +480,10 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     environmentChangeRef.current?.controller.abort();
     environmentChangeRef.current = null;
     setBusyEnvironmentChange(null);
-    loadBalancing.refresh(
-      logicalProjectEnvironments.map((environment) => environment.environmentId),
-    );
+    if (!osEnvironments)
+      loadBalancing.refresh(
+        logicalProjectEnvironments.map((environment) => environment.environmentId),
+      );
     const draft = getDraftSession(draftId);
     setDraftThreadContext(draftId, {
       environmentSelection: "auto",
@@ -444,13 +494,15 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   };
   const onAutoEnvironmentStable = useStableCallback(onAutoEnvironment);
   const autoEnvironmentLabel = automaticEnvironment
-    ? draftThread?.loadBalancedEnvironmentId
-      ? gt`Auto balance`
-      : loadBalancing.pending
-        ? gt`Checking machines…`
-        : loadBalancing.failed
-          ? gt`Auto balance unavailable`
-          : gt`Auto balance`
+    ? osEnvironments
+      ? gt({ context: "environment picker: the OS placement policy chooses the machine" })`Auto`
+      : draftThread?.loadBalancedEnvironmentId
+        ? gt`Auto balance`
+        : loadBalancing.pending
+          ? gt`Checking machines…`
+          : loadBalancing.failed
+            ? gt`Auto balance unavailable`
+            : gt`Auto balance`
     : undefined;
 
   const onEnvironmentChange = (nextEnvironmentId: EnvironmentId) => {

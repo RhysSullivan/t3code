@@ -53,7 +53,7 @@ function routeConnectionKey(
     return JSON.stringify([target._tag, target.environmentId, alias, hostname, username, port]);
   }
   const baseUrls =
-    target._tag === "PrimaryConnectionTarget"
+    target._tag === "PrimaryConnectionTarget" || target._tag === "OsConnectionTarget"
       ? [target.httpBaseUrl, target.wsBaseUrl]
       : profile?._tag === "BearerConnectionProfile"
         ? [profile.httpBaseUrl, profile.wsBaseUrl]

@@ -138,6 +138,11 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Hide the switch when absent; older servers silently drop per-project provider patches. */
   projectProviderInstanceOverrides: Schema.optionalKey(Schema.Boolean),
   threadSnooze: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Executor OS fork: this environment's other machines come from the OS, with no linking or
+   * pairing. Serves `OS_ENVIRONMENTS_PATH` and `OS_ENVIRONMENT_PICK_PATH`. Absent upstream.
+   */
+  osEnvironments: Schema.optionalKey(Schema.Boolean),
   /** Serves `orchestration.forceStopThread`; hide Force stop where it is absent. */
   threadForceStop: Schema.optionalKey(Schema.Boolean),
   /** Sends `hostPressureUpdated` to config subscribers that ask for it. */

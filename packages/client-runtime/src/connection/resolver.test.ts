@@ -22,6 +22,7 @@ import {
 import * as ConnectionCredentialStore from "./credentialStore.ts";
 import {
   ConnectionTransientError,
+  OsConnectionTarget,
   PrimaryConnectionTarget,
   SshConnectionTarget,
   type ConnectionTarget,
@@ -218,6 +219,27 @@ describe("ConnectionResolver", () => {
           capabilities: { repositoryIdentity: true },
         },
       });
+    }),
+  );
+
+  it.effect("prepares an OS environment on its own origin without the primary's bearer", () =>
+    Effect.gen(function* () {
+      const layerBroker = yield* makeDependencies({
+        primaryBearerToken: "primary-bearer",
+        authorizeBearer: () => Effect.die("the primary's bearer must not reach another origin"),
+      });
+      const broker = yield* ConnectionResolver.ConnectionResolver.pipe(Effect.provide(layerBroker));
+      const target = new OsConnectionTarget({
+        environmentId: ENVIRONMENT_ID,
+        label: "Worker",
+        httpBaseUrl: "https://worker.example.test",
+        wsBaseUrl: "wss://worker.example.test",
+      });
+
+      const prepared = yield* broker.prepare(catalogEntry(target));
+
+      expect(prepared.httpAuthorization).toBeNull();
+      expect(prepared.socketUrl).toMatch(/^wss:\/\/worker\.example\.test\/ws\?/);
     }),
   );
 

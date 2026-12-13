@@ -23281,5 +23281,14 @@
   "f706aecb14cff5d5": ["Indata: ", ["tokens"], ", ", ["cached"], " cachade"],
   "4dfea773d58f15a8": ["Indata: ", ["tokens"]],
   "a9de1f058a7e1f55": ["Utdata: ", ["tokens"]],
-  "eaf3beb8101eccd9": "Inget valt"
+  "eaf3beb8101eccd9": "Inget valt",
+  "1cecf4918358d178": "Auto",
+  "3ff1d4f419af7f8c": "Auto kunde inte placera tråden",
+  "b12014ad479e8304": "OS:et svarade inte. Välj en maskin i redigeraren.",
+  "1c2605d8abc7c6ec": [
+    "Auto valde ",
+    ["machine"],
+    ", som inte kan köra den: maskinen är inte ansluten eller saknar projektet eller den valda leverantören. Välj en maskin i redigeraren."
+  ],
+  "dc791558c51924ab": "OS:et valde ingen maskin inom två minuter. Ditt meddelande skickades inte: skicka det igen eller välj en maskin i redigeraren."
 }

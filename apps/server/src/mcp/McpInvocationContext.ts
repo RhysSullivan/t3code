@@ -163,6 +163,8 @@ export interface McpInvocationScope {
   readonly client: McpClientCaller | undefined;
   /** False while a managed policy turns links off here. */
   readonly linkedEnvironments?: boolean;
+  /** Executor OS fork: true when the OS supplies the other machines, so none is linked by hand. */
+  readonly osEnvironments?: boolean;
   /** The Agent feedback mode here; `/mcp` reads it per request. Unset is off. */
   readonly agentFeedback?: AgentFeedbackMode;
   /** The broadest runtime mode an administrator lets a thread run in here. Unset is full access. */
@@ -259,6 +261,16 @@ export const hiddenWhileLinksOff = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.linkedEnvironments !== false;
+};
+
+/**
+ * `McpSchema.EnabledWhen` for tools that link or forget a machine by hand: hidden while a policy
+ * turns links off, and on the Executor OS, which supplies the machines.
+ */
+export const hiddenUnlessLinkingByHand = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.linkedEnvironments !== false && scope?.osEnvironments !== true;
 };
 
 /** `McpSchema.EnabledWhen` for thread group tools. Discovery only: the handler refuses the call too. */

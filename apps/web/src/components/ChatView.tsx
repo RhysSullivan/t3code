@@ -86,6 +86,7 @@ import { useWorktreeSetup } from "./chat/useWorktreeSetup";
 import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
+import { useOsEnvironments } from "../state/osEnvironments";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
 import * as Option from "effect/Option";
@@ -1608,12 +1609,15 @@ export default function ChatView(props: ChatViewProps) {
     loadBalancingEnabled: settings.loadBalancingEnabled,
     loadBalancingWeights: settings.loadBalancingWeights,
   }));
+  // Executor OS fork: the OS placement policy offers "Auto" whatever this client's setting says.
+  const osEnvironments = useOsEnvironments();
+  const autoEnvironmentOffered = loadBalancingSettings.loadBalancingEnabled || osEnvironments;
   const automaticEnvironment = Boolean(
     clientSettingsHydrated &&
     draftId &&
     !envLocked &&
     canAutoBalanceEnvironments &&
-    loadBalancingSettings.loadBalancingEnabled &&
+    autoEnvironmentOffered &&
     draftThread?.environmentSelection !== "manual" &&
     (!composerHasAttachments || Boolean(draftThread?.loadBalancedEnvironmentId)) &&
     (!draftThread?.branch || draftThread.environmentSelection === "auto") &&
@@ -4531,7 +4535,7 @@ export default function ChatView(props: ChatViewProps) {
                                     draftId &&
                                     !envLocked &&
                                     canAutoBalanceEnvironments &&
-                                    loadBalancingSettings.loadBalancingEnabled
+                                    autoEnvironmentOffered
                                       ? onAutoEnvironmentStable
                                       : undefined
                                   }
@@ -4634,10 +4638,7 @@ export default function ChatView(props: ChatViewProps) {
                   availableEnvironments={logicalProjectEnvironments}
                   autoEnvironmentLabel={autoEnvironmentLabel}
                   onAutoEnvironment={
-                    draftId &&
-                    !envLocked &&
-                    canAutoBalanceEnvironments &&
-                    loadBalancingSettings.loadBalancingEnabled
+                    draftId && !envLocked && canAutoBalanceEnvironments && autoEnvironmentOffered
                       ? onAutoEnvironmentStable
                       : undefined
                   }

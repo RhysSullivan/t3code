@@ -17,6 +17,7 @@ import {
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   type OrchestrationV2TurnItem,
   OrchestratorMcpFailure,
+  OS_AUTO_ENVIRONMENT_ID,
   type OrchestratorMcpCapabilitiesInput,
   type OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpModelOption,
@@ -3194,10 +3195,18 @@ const make = Effect.gen(function* () {
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
       const title = firstLineTitle(input.title);
+      // Executor OS fork: "auto" asks the OS where the task runs, once the caller may delegate.
+      const auto = yield* PeerForwarding.osAutoPlacement(input.target?.environmentId);
+      if (Option.isSome(auto)) {
+        yield* requireCapability(callerScope);
+        yield* requireThreadScope(callerScope, "delegate_task");
+      }
       const environmentId =
         input.target === undefined
           ? undefined
-          : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
+          : Option.isSome(auto)
+            ? yield* PeerForwarding.placeNewThread(callerScope, auto.value, input.clientRequestId)
+            : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
@@ -3627,6 +3636,20 @@ const make = Effect.gen(function* () {
     }),
     createThreads: Effect.fn("OrchestratorMcpService.createThreads")(
       function* (callerScope, input) {
+        // Executor OS fork: these threads share this checkout, so they cannot go to another machine.
+        if (
+          callerScope.osEnvironments === true &&
+          input.threads.some(
+            (request) =>
+              request.target?.environmentId !== undefined &&
+              request.target.environmentId !== callerScope.environmentId,
+          )
+        ) {
+          return yield* failure(
+            "invalid_request",
+            `create_threads makes threads in this checkout, on this machine. To run one on another machine, use t3_thread_launch or delegate_task with environmentId (or "${OS_AUTO_ENVIRONMENT_ID}" to let the OS choose).`,
+          );
+        }
         const { scope, parent } = yield* loadThreadCaller(callerScope, "create_threads");
         const parentRun = ThreadManagementService.latestActiveRun(parent);
         if (

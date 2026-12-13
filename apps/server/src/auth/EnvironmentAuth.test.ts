@@ -938,6 +938,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
 
     const OS_UNIT_TOKEN = "os-unit-token-for-this-unit";
     const TRUST_PROXY_ENV = { T3CODE_TRUST_PROXY: "1", OS_UNIT_TOKEN };
+    const OS_ENV = { ...TRUST_PROXY_ENV, T3CODE_OS: "1", OS_APP: "t3code" };
     const osHeaders = (
       token: string | undefined,
       headers: Record<string, string> = {},
@@ -1043,6 +1044,35 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           Option.none(),
         );
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web" }))),
+    );
+
+    it.effect("treats T3 on another machine of this OS as a peer link, and no other caller", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const peerLinkOf = (caller: object) =>
+          throughOsEdge(
+            OS_ENV,
+            "/mcp",
+            osHeaders(OS_UNIT_TOKEN, { "x-os-caller": JSON.stringify(caller) }),
+            (request) =>
+              serverAuth
+                .authenticateMcpClient(request)
+                .pipe(Effect.map((client) => client.peerLink)),
+          );
+        expect(
+          yield* peerLinkOf({ kind: "unit", app: "t3code", unit: "worker", device: "desk" }),
+        ).toBe(true);
+        expect(
+          yield* peerLinkOf({ kind: "unit", app: "other", unit: "worker", device: "desk" }),
+        ).toBe(false);
+        expect(yield* peerLinkOf({ kind: "device", device: "laptop" })).toBe(false);
+      }).pipe(
+        Effect.provide(
+          layerEnvironmentAuth({ mode: "web" }).pipe(
+            Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: OS_ENV }))),
+          ),
+        ),
+      ),
     );
 
     it.effect.each([

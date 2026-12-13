@@ -16,6 +16,7 @@ import {
   BearerConnectionTarget,
   type ConnectionTarget,
   type PreparedConnection,
+  OsConnectionTarget,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,
@@ -38,6 +39,8 @@ export function connectionRouteId(target: ConnectionTarget): string {
   switch (target._tag) {
     case "PrimaryConnectionTarget":
       return "primary";
+    case "OsConnectionTarget":
+      return "os";
     case "RelayConnectionTarget":
       return RELAY_ROUTE_ID;
     case "BearerConnectionTarget":
@@ -78,6 +81,8 @@ function targetWithLabel(target: ConnectionTarget, label: string): ConnectionTar
   switch (target._tag) {
     case "PrimaryConnectionTarget":
       return new PrimaryConnectionTarget({ ...target, label });
+    case "OsConnectionTarget":
+      return new OsConnectionTarget({ ...target, label });
     case "BearerConnectionTarget":
       return new BearerConnectionTarget({ ...target, label });
     case "RelayConnectionTarget":
@@ -105,7 +110,8 @@ export function entryWithLabel(
 }
 
 export function routeHttpBaseUrl(route: ConnectionRoute): string | null {
-  if (route.target._tag === "PrimaryConnectionTarget") return route.target.httpBaseUrl;
+  if (route.target._tag === "PrimaryConnectionTarget" || route.target._tag === "OsConnectionTarget")
+    return route.target.httpBaseUrl;
   const profile = Option.getOrNull(route.profile);
   return profile?._tag === "BearerConnectionProfile" ? profile.httpBaseUrl : null;
 }
@@ -134,6 +140,7 @@ export function connectionRouteKind(route: ConnectionRoute): ConnectionRouteKind
     case "SshConnectionTarget":
       return "ssh";
     case "PrimaryConnectionTarget":
+    case "OsConnectionTarget":
     case "BearerConnectionTarget": {
       const hostname = routeHostname(route);
       if (hostname === null) return "public";

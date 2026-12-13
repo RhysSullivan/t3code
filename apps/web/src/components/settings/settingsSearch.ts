@@ -74,6 +74,8 @@ export interface SettingsSearchItem {
   readonly wslAvailableOnly?: boolean;
   readonly managedTunnelOnly?: boolean;
   readonly peerLinksOnly?: boolean;
+  /** Executor OS fork: linking, pairing and sign-in settings the OS replaces. */
+  readonly hiddenWithOsEnvironments?: boolean;
   readonly fastWorktreeCheckoutOnly?: boolean;
   readonly agentFeedbackOnly?: boolean;
   readonly textGeneratorsOnly?: boolean;
@@ -91,6 +93,8 @@ export interface SettingsSearchAvailability {
   readonly hasThreadAutoSettlement: boolean;
   readonly managedTunnelActive?: boolean;
   readonly hasPeerLinkHost?: boolean;
+  /** The primary environment's machines come from the Executor OS. */
+  readonly osEnvironments?: boolean;
   readonly hasFastWorktreeCheckoutEnvironment?: boolean;
   readonly hasAgentFeedbackEnvironment?: boolean;
   /** An environment without a provider allow-list, which hides text generators. */
@@ -1577,6 +1581,7 @@ const SETTINGS_SEARCH_ITEMS = [
   {
     id: "t3-connect",
     localEnvironmentOnly: true,
+    hiddenWithOsEnvironments: true,
     title: msg("T3 Connect"),
     to: "/settings/access",
     targetId: "connections-environment",
@@ -1644,6 +1649,7 @@ const SETTINGS_SEARCH_ITEMS = [
   {
     id: "linked-environments",
     peerLinksOnly: true,
+    hiddenWithOsEnvironments: true,
     title: msg("Linked environments"),
     to: "/settings/connections",
     targetId: "linked-environments",
@@ -1657,6 +1663,7 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "load-balancing",
+    hiddenWithOsEnvironments: true,
     title: msg("Load balancing"),
     to: "/settings/connections",
     searchTerms: [
@@ -1859,6 +1866,7 @@ export function filterAvailableSettingsSearchItems(
       (!item.requiresThreadAutoSettlement || availability.hasThreadAutoSettlement) &&
       (!item.managedTunnelOnly || availability.managedTunnelActive === true) &&
       (!item.peerLinksOnly || availability.hasPeerLinkHost === true) &&
+      (!item.hiddenWithOsEnvironments || availability.osEnvironments !== true) &&
       (!item.fastWorktreeCheckoutOnly ||
         availability.hasFastWorktreeCheckoutEnvironment === true) &&
       (!item.agentFeedbackOnly || availability.hasAgentFeedbackEnvironment === true) &&

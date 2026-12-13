@@ -47,6 +47,9 @@ import * as ServerConfig from "../config.ts";
 import * as EnvironmentAuthPolicy from "./EnvironmentAuthPolicy.ts";
 import * as PairingGrantStore from "./PairingGrantStore.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
+import * as OsEnvironments from "../os/OsEnvironments.ts";
+import * as OsKernel from "../os/OsKernel.ts";
+import * as OsUnits from "../os/OsUnits.ts";
 import * as SessionStore from "./SessionStore.ts";
 import { REUSABLE_DEV_SESSION_EXPIRES_AT, resolveReusableDevAuth } from "./ReusableDevAuth.ts";
 import { OS_PROXY_SESSION_PREFIX } from "./OsProxyAuth.ts";
@@ -836,7 +839,7 @@ function firstHeaderValue(value: string | undefined): string | undefined {
 // same-origin Sec-Fetch-Site, this server's host (including X-Forwarded-Host), or a trusted app origin.
 function isBrowserOriginAllowed(
   request: HttpServerRequest.HttpServerRequest,
-  trustedOrigins: ReadonlySet<string>,
+  trustedOrigins: Pick<ReadonlySet<string>, "has">,
 ): boolean {
   const origin = request.headers.origin;
   if (origin === undefined) return true;
@@ -912,11 +915,21 @@ export const make = Effect.gen(function* () {
   };
 
   // Cookies span ports; reject cookie-authenticated requests and sockets from other same-site origins.
-  const trustedBrowserOrigins = new Set<string>([
+  const appOrigins = new Set<string>([
     ...(config.devUrl ? [config.devUrl.origin] : []),
     ...DESKTOP_RENDERER_ORIGINS,
     ...config.devAllowedOrigins,
   ]);
+  const osKernel = yield* OsKernel.osKernelConfig;
+  // Executor OS fork: a page T3 serves from another unit of this app (the base's) calls this one.
+  const osOrigins = Option.map(
+    yield* Effect.serviceOption(OsEnvironments.OsEnvironments),
+    (environments) => environments.trustedOrigins,
+  );
+  const trustedBrowserOrigins = {
+    has: (origin: string) =>
+      appOrigins.has(origin) || Option.exists(osOrigins, (origins) => origins.has(origin)),
+  };
 
   // Requests with their own Authorization keep it; others the OS kernel vouches for are its caller's.
   const authenticateOsProxyRequest = (request: HttpServerRequest.HttpServerRequest) =>
@@ -1763,7 +1776,8 @@ export const make = Effect.gen(function* () {
                 sessionId: proxied.value.sessionId,
                 label: proxied.value.label,
                 access: "full-access",
-                peerLink: false,
+                // Executor OS fork: T3 on another machine of this OS is linked by the OS.
+                peerLink: OsUnits.isSiblingUnit(osKernel, proxied.value.caller),
               } satisfies McpClientSession),
         ),
         Effect.withSpan("EnvironmentAuth.authenticateMcpClient"),

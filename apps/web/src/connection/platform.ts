@@ -14,6 +14,8 @@ import {
   ConnectionTransientError,
   Connectivity,
   mapRemoteEnvironmentError,
+  OsConnectionRegistration,
+  OsConnectionTarget,
   type PlatformConnectionRegistration,
   PrimaryConnectionRegistration,
   PrimaryConnectionTarget,
@@ -21,7 +23,10 @@ import {
   Wakeups,
 } from "@t3tools/client-runtime/connection";
 import { bootstrapRemoteBearerSession } from "@t3tools/client-runtime/authorization";
-import { fetchRemoteEnvironmentDescriptor } from "@t3tools/client-runtime/environment";
+import {
+  environmentEndpointUrl,
+  fetchRemoteEnvironmentDescriptor,
+} from "@t3tools/client-runtime/environment";
 import { managedRelayAccountChanges, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import { EnvironmentRpcRequestObserver } from "@t3tools/client-runtime/rpc";
 import { clearIssueCommentDraftsEnvironment } from "@t3tools/client-runtime/state/issues";
@@ -32,6 +37,8 @@ import {
   type DesktopSshEnvironmentBootstrap,
   type DesktopSshEnvironmentTarget,
   type EnvironmentId,
+  OS_ENVIRONMENTS_PATH,
+  OsEnvironmentsResult,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
@@ -43,7 +50,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 
 import { APP_VERSION } from "../branding";
 import { readDesktopPrimaryBearerToken } from "../environments/primary/desktopAuth";
@@ -514,15 +521,54 @@ const loadPrimaryConnectionRegistration = Effect.fn(
     Effect.provide(PrimaryEnvironmentHttpLayer.layer),
     Effect.mapError(mapRemoteEnvironmentError),
   );
-  return new PrimaryConnectionRegistration({
-    target: new PrimaryConnectionTarget({
-      environmentId: descriptor.environmentId,
-      label: descriptor.label,
-      httpBaseUrl: resolved.target.httpBaseUrl,
-      wsBaseUrl: resolved.target.wsBaseUrl,
+  return {
+    registration: new PrimaryConnectionRegistration({
+      target: new PrimaryConnectionTarget({
+        environmentId: descriptor.environmentId,
+        label: descriptor.label,
+        httpBaseUrl: resolved.target.httpBaseUrl,
+        wsBaseUrl: resolved.target.wsBaseUrl,
+      }),
     }),
-  });
+    osEnvironments: descriptor.capabilities.osEnvironments === true,
+  };
 });
+
+// Executor OS fork: the OS machines a primary OS base lists, each at its own origin.
+const loadOsConnectionRegistrations = Effect.fn(
+  "web.connectionPlatform.loadOsConnectionRegistrations",
+)(function* (primaryHttpBaseUrl: string) {
+  const client = yield* HttpClient.HttpClient;
+  const response = yield* client
+    .get(environmentEndpointUrl(primaryHttpBaseUrl, OS_ENVIRONMENTS_PATH))
+    .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
+  const { environments } = yield* HttpClientResponse.schemaBodyJson(OsEnvironmentsResult)(response);
+  return environments.map(
+    (environment) =>
+      new OsConnectionRegistration({
+        target: new OsConnectionTarget({
+          environmentId: environment.environmentId,
+          label: environment.label,
+          httpBaseUrl: environment.httpBaseUrl,
+          wsBaseUrl: environment.wsBaseUrl,
+        }),
+      }),
+  );
+});
+
+/** Executor OS fork: how often the OS machine list is read again; units come and go rarely. */
+const OS_ENVIRONMENTS_REFRESH_MS = 15_000;
+/** Executor OS fork: how long one read of that list may take before the last list stands. */
+const OS_ENVIRONMENTS_TIMEOUT = "15 seconds";
+
+interface CachedOsRegistrations {
+  readonly primaryHttpBaseUrl: string;
+  readonly fetchedAtEpochMs: number;
+  readonly registrations: ReadonlyArray<OsConnectionRegistration>;
+}
+
+const osRegistrationSignature = ({ target }: OsConnectionRegistration) =>
+  `${target.environmentId}|${target.label}|${target.httpBaseUrl}|${target.wsBaseUrl}`;
 
 const loadSecondaryConnectionRegistration = Effect.fn(
   "web.connectionPlatform.loadSecondaryConnectionRegistration",
@@ -598,6 +644,8 @@ function secondaryBearerRefreshAtEpochMs(
 interface CachedPlatformRegistration {
   readonly signature: string;
   readonly registration: PlatformConnectionRegistration;
+  /** Executor OS fork: the primary's descriptor offers `OS_ENVIRONMENTS_PATH`. */
+  readonly osEnvironments?: boolean;
   readonly expiresAtEpochMs?: number;
   readonly refreshAtEpochMs?: number;
   readonly bootstrapToken?: string;
@@ -717,6 +765,69 @@ const layerPlatformConnectionSource = Layer.effect(
     }
     const cacheRef = yield* Ref.make(new Map<string, CachedPlatformRegistration>());
     const rejectedRef = yield* Ref.make(new Map<string, RejectedSecondaryBootstrap>());
+    const osRef = yield* Ref.make<CachedOsRegistrations | undefined>(undefined);
+    const osLoadingRef = yield* Ref.make<string | undefined>(undefined);
+    const layerScope = yield* Effect.scope;
+
+    // Executor OS fork: an OS base lists its other machines. The read runs beside the primary's,
+    // so a slow OS never holds up the primary; a failed or late read keeps the last list.
+    const loadOsRegistrations = (primaryHttpBaseUrl: string) =>
+      loadOsConnectionRegistrations(primaryHttpBaseUrl).pipe(
+        Effect.provide(PrimaryEnvironmentHttpLayer.layer),
+        Effect.timeout(OS_ENVIRONMENTS_TIMEOUT),
+        Effect.tapError((error) => Effect.logWarning("Could not read the OS machines.", { error })),
+        Effect.option,
+        Effect.flatMap((loaded) =>
+          Effect.gen(function* () {
+            const cached = yield* Ref.get(osRef);
+            const kept = cached?.primaryHttpBaseUrl === primaryHttpBaseUrl ? cached : undefined;
+            // Unchanged entries keep their objects, so the registry sees no change.
+            const previous = new Map(
+              (kept?.registrations ?? []).map((registration) => [
+                osRegistrationSignature(registration),
+                registration,
+              ]),
+            );
+            const registrations = Option.match(loaded, {
+              onNone: () => kept?.registrations ?? [],
+              onSome: (fresh) =>
+                fresh.map(
+                  (registration) =>
+                    previous.get(osRegistrationSignature(registration)) ?? registration,
+                ),
+            });
+            yield* Ref.set(osRef, {
+              primaryHttpBaseUrl,
+              fetchedAtEpochMs: yield* Clock.currentTimeMillis,
+              registrations,
+            });
+          }),
+        ),
+        Effect.ensuring(Ref.set(osLoadingRef, undefined)),
+      );
+
+    const refreshOsRegistrations = Effect.fn("web.connectionPlatform.refreshOsRegistrations")(
+      function* (primary: CachedPlatformRegistration | undefined) {
+        if (
+          primary?.osEnvironments !== true ||
+          primary.registration._tag !== "PrimaryConnectionRegistration"
+        ) {
+          yield* Ref.set(osRef, undefined);
+          return [];
+        }
+        const primaryHttpBaseUrl = primary.registration.target.httpBaseUrl;
+        const cached = yield* Ref.get(osRef);
+        const kept = cached?.primaryHttpBaseUrl === primaryHttpBaseUrl ? cached : undefined;
+        const nowEpochMs = yield* Clock.currentTimeMillis;
+        const stale =
+          kept === undefined || nowEpochMs - kept.fetchedAtEpochMs >= OS_ENVIRONMENTS_REFRESH_MS;
+        if (stale && (yield* Ref.get(osLoadingRef)) !== primaryHttpBaseUrl) {
+          yield* Ref.set(osLoadingRef, primaryHttpBaseUrl);
+          yield* loadOsRegistrations(primaryHttpBaseUrl).pipe(Effect.forkIn(layerScope));
+        }
+        return kept?.registrations ?? [];
+      },
+    );
 
     const buildPlatformRegistrations = Effect.gen(function* () {
       const previous = yield* Ref.get(cacheRef);
@@ -757,9 +868,9 @@ const layerPlatformConnectionSource = Layer.effect(
             Effect.option,
           );
           if (Option.isSome(built)) {
-            const cacheEntry = { signature, registration: built.value };
+            const cacheEntry = { signature, ...built.value };
             next.set(PRIMARY_LOCAL_ENVIRONMENT_ID, cacheEntry);
-            registrations.push(built.value);
+            registrations.push(built.value.registration);
           }
         }
       }
@@ -863,6 +974,9 @@ const layerPlatformConnectionSource = Layer.effect(
       }
 
       yield* Ref.set(cacheRef, next);
+      registrations.push(
+        ...(yield* refreshOsRegistrations(next.get(PRIMARY_LOCAL_ENVIRONMENT_ID))),
+      );
       return registrations as ReadonlyArray<PlatformConnectionRegistration>;
     }).pipe(Effect.provide(FetchHttpClient.layer));
 

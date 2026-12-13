@@ -39,6 +39,7 @@ import {
 import type {
   BearerConnectionTarget,
   ConnectionTarget,
+  OsConnectionTarget,
   PreparedConnection,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
@@ -78,7 +79,7 @@ const isSshProfile = Schema.is(SshConnectionProfile);
 const isBearerCredential = Schema.is(BearerConnectionCredential);
 
 function primarySocketUrl(
-  target: PrimaryConnectionTarget,
+  target: PrimaryConnectionTarget | OsConnectionTarget,
   clientMetadata: AuthClientPresentationMetadata | undefined,
   owners: ClientOwnerParams,
 ): string {
@@ -119,6 +120,22 @@ const makePrimaryBroker = Effect.fn("clientRuntime.connection.broker.makePrimary
     });
     return {
       ...authorized,
+      target,
+    } satisfies PreparedConnection;
+  });
+});
+
+/** Executor OS fork: the OS authenticates the browser at the environment's own origin by cookie. */
+const makeOsBroker = Effect.fn("clientRuntime.connection.broker.makeOs")(function* () {
+  const presentation = yield* ClientCapabilities.ClientPresentation;
+
+  return Effect.fn("clientRuntime.connection.broker.os")(function* (target: OsConnectionTarget) {
+    return {
+      environmentId: target.environmentId,
+      label: target.label,
+      httpBaseUrl: target.httpBaseUrl,
+      socketUrl: primarySocketUrl(target, presentation.metadata, yield* readClientOwnerParams),
+      httpAuthorization: null,
       target,
     } satisfies PreparedConnection;
   });
@@ -277,6 +294,7 @@ const makeSshBroker = Effect.fn("clientRuntime.connection.broker.makeSsh")(funct
 /** @public */
 export const make = Effect.gen(function* () {
   const primary = yield* makePrimaryBroker();
+  const os = yield* makeOsBroker();
   const bearer = yield* makeBearerBroker();
   const relay = yield* makeRelayBroker();
   const ssh = yield* makeSshBroker();
@@ -296,6 +314,8 @@ export const make = Effect.gen(function* () {
       switch (target._tag) {
         case "PrimaryConnectionTarget":
           return primary(target);
+        case "OsConnectionTarget":
+          return os(target);
         case "BearerConnectionTarget":
           return bearer({ ...entry, target });
         case "RelayConnectionTarget":
