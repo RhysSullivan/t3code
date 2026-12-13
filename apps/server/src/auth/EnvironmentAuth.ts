@@ -49,6 +49,8 @@ import * as PairingGrantStore from "./PairingGrantStore.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as SessionStore from "./SessionStore.ts";
 import { REUSABLE_DEV_SESSION_EXPIRES_AT, resolveReusableDevAuth } from "./ReusableDevAuth.ts";
+import { OS_PROXY_SESSION_PREFIX } from "./OsProxyAuth.ts";
+import { ForwardedOsCaller } from "../os/OsCaller.ts";
 import { verifyRequestDpopProof } from "./dpop.ts";
 import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -916,7 +918,42 @@ export const make = Effect.gen(function* () {
     ...config.devAllowedOrigins,
   ]);
 
+  // Requests with their own Authorization keep it; others the OS kernel vouches for are its caller's.
+  const authenticateOsProxyRequest = (request: HttpServerRequest.HttpServerRequest) =>
+    request.headers.authorization !== undefined
+      ? Effect.succeedNone
+      : Effect.flatMap(ForwardedOsCaller, (caller) =>
+          Option.isNone(caller)
+            ? Effect.succeedNone
+            : sessions
+                .verifyOsProxyCaller(caller.value)
+                .pipe(
+                  Effect.mapError(
+                    (cause) => new ServerAuthSessionCredentialValidationError({ cause }),
+                  ),
+                ),
+        );
+
   const authenticateRequest = (
+    request: HttpServerRequest.HttpServerRequest,
+  ): Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError> =>
+    authenticateOsProxyRequest(request).pipe(
+      Effect.flatMap((proxied) => {
+        if (Option.isNone(proxied)) return authenticateCredentialRequest(request);
+        // The kernel's device cookie rides along on every request, so guard it like a browser cookie.
+        if (!isBrowserOriginAllowed(request, trustedBrowserOrigins)) {
+          return Effect.fail(
+            new ServerAuthInvalidCredentialError({
+              diagnostic: "Browser sessions are only accepted from the app's own origin.",
+            }),
+          );
+        }
+        const { sessionId, subject, method, scopes, expiresAt } = proxied.value;
+        return Effect.succeed({ sessionId, subject, method, scopes, expiresAt });
+      }),
+    );
+
+  const authenticateCredentialRequest = (
     request: HttpServerRequest.HttpServerRequest,
   ): Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError> => {
     const dpopToken = parseDpopToken(request);
@@ -1635,6 +1672,20 @@ export const make = Effect.gen(function* () {
           const session = yield* sessions
             .verifyWebSocketToken(websocketTicket)
             .pipe(mapSessionVerificationErrors, Effect.flatMap(rejectMcpClientAudience));
+          // An OS caller's session stands only on the kernel's word: its ticket needs that word
+          // on this request too, or it would outlive trust-proxy and the unit token by its TTL.
+          if (session.sessionId.startsWith(OS_PROXY_SESSION_PREFIX)) {
+            const forwarded = yield* authenticateOsProxyRequest(request);
+            if (
+              Option.isNone(forwarded) ||
+              forwarded.value.sessionId !== session.sessionId ||
+              !isBrowserOriginAllowed(request, trustedBrowserOrigins)
+            ) {
+              return yield* new ServerAuthInvalidCredentialError({
+                diagnostic: "This WebSocket ticket is only valid on a request the OS forwarded.",
+              });
+            }
+          }
           if (session.audience !== undefined && session.audience !== use) {
             return yield* new ServerAuthInvalidCredentialError({
               diagnostic: `WebSocket ticket was issued for the ${session.audience} route.`,
@@ -1703,7 +1754,21 @@ export const make = Effect.gen(function* () {
 
   const authenticateMcpClient: EnvironmentAuth["Service"]["authenticateMcpClient"] = (request) => {
     const token = parseBearerToken(request);
-    if (token === null) return Effect.fail(new ServerAuthMissingCredentialError({}));
+    if (token === null) {
+      return authenticateOsProxyRequest(request).pipe(
+        Effect.flatMap((proxied) =>
+          Option.isNone(proxied)
+            ? Effect.fail(new ServerAuthMissingCredentialError({}))
+            : Effect.succeed({
+                sessionId: proxied.value.sessionId,
+                label: proxied.value.label,
+                access: "full-access",
+                peerLink: false,
+              } satisfies McpClientSession),
+        ),
+        Effect.withSpan("EnvironmentAuth.authenticateMcpClient"),
+      );
+    }
     return sessions.verify(token).pipe(
       mapSessionVerificationErrors,
       Effect.flatMap(
