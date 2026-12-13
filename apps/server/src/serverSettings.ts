@@ -63,6 +63,9 @@ import {
 } from "@t3tools/shared/serverSettings";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
+import * as OsKernel from "./os/OsKernel.ts";
+import * as OsMcp from "./os/OsMcp.ts";
+import { AGENT_THREAD_ENV } from "./preview/PortScanner.ts";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
 import {
@@ -922,6 +925,30 @@ function foldLegacyProjectSettings(
   };
 }
 
+/**
+ * Under the OS every thread gets the OS's MCP server, as a default laid over settings and never
+ * saved; the user's own server of the same name replaces it.
+ */
+const withDefaultOsMcpServer =
+  (server: ReturnType<typeof OsMcp.osMcpServer>) =>
+  (settings: ServerSettings): ServerSettings =>
+    Option.isNone(server) || Object.hasOwn(settings.mcpServers, OsMcp.OS_MCP_SERVER_NAME)
+      ? settings
+      : {
+          ...settings,
+          mcpServers: {
+            [OsMcp.OS_MCP_SERVER_NAME]: {
+              enabled: true,
+              transport: {
+                type: "http",
+                url: server.value.url,
+                headers: server.value.headers.map((header) => ({ ...header, sensitive: false })),
+              },
+            },
+            ...settings.mcpServers,
+          },
+        };
+
 const make = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
@@ -933,10 +960,13 @@ const make = Effect.gen(function* () {
     providers: managedProviders,
     summary: managedPolicy,
   } = yield* ManagedPolicy.ManagedPolicy;
+  const withOsMcpServer = withDefaultOsMcpServer(
+    OsMcp.osMcpServer(yield* OsKernel.osKernelConfig.pipe(Effect.orDie), `\${${AGENT_THREAD_ENV}}`),
+  );
   // Locks are laid over every settings value that leaves this service, never persisted.
   const toEffective = (settings: ServerSettings) =>
     resolveTextGenerationProvider(
-      managedProviders.applyLimits(managed.applyLocks(settings)),
+      managedProviders.applyLimits(managed.applyLocks(withOsMcpServer(settings))),
       managedProviders.isDriverAllowed,
     );
   const writeSemaphore = yield* Semaphore.make(1);

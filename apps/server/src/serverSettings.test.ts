@@ -18,6 +18,7 @@ import {
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import { assert, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -1403,6 +1404,54 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         assert.isUndefined(removed.mcpServers.supabase);
         assert.equal(envVars(removed, "project")[0]?.value, "project-token");
       }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect("gives threads the OS's MCP server by default under the OS, never saving it", () =>
+    Effect.gen(function* () {
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+      const serverConfig = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const os = (yield* serverSettings.getSettings).mcpServers.os;
+      assert.deepEqual(os, {
+        enabled: true,
+        transport: {
+          type: "http",
+          url: "http://base.test/mcp",
+          // A reference T3 expands when a session starts, so the token itself is never in settings.
+          headers: [
+            { name: "Authorization", value: "Bearer ${OS_TOKEN}", sensitive: false },
+            { name: "X-Os-Actor", value: "${T3CODE_THREAD_ID}", sensitive: false },
+          ],
+        },
+      });
+
+      const other = {
+        enabled: true,
+        transport: { type: "http" as const, url: "https://other.test/mcp", headers: [] },
+      };
+      yield* serverSettings.updateSettings({ mcpServers: { other } });
+      const raw = yield* fileSystem.readFileString(serverConfig.settingsPath);
+      assert.include(raw, "other.test");
+      assert.notInclude(raw, "base.test");
+
+      // The user's own entry of that name wins, here to switch it off.
+      const saved = yield* serverSettings.updateSettings({
+        mcpServers: { os: { ...os!, enabled: false } },
+      });
+      assert.isFalse(saved.mcpServers.os?.enabled);
+    }).pipe(
+      Effect.provide(
+        layerServerSettings().pipe(
+          Layer.provide(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({
+                env: { T3CODE_OS: "1", OS_BASE_URL: "http://base.test", OS_TOKEN: "os-token" },
+              }),
+            ),
+          ),
+        ),
+      ),
+    ),
   );
 
   it.effect("keeps an MCP server's OAuth client secret in the secret store", () =>
