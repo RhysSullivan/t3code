@@ -2,11 +2,15 @@ import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { AuthAdministrativeClientScopes, connectDeviceVerificationCode } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Result from "effect/Result";
 import * as TestClock from "effect/testing/TestClock";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 
 import * as ServerConfig from "../config.ts";
 import { makeDpopKey } from "./dpop.testkit.ts";
@@ -18,6 +22,8 @@ import * as PairingGrantStore from "./PairingGrantStore.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as SessionStore from "./SessionStore.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { withOsKernelHeaders } from "../os/OsCaller.ts";
+import { OS_KERNEL_HEADERS, osKernelConfig } from "../os/OsKernel.ts";
 
 const TEST_SERVER_PORT = 13_773;
 
@@ -927,6 +933,133 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           headers: { host: "localhost:13773", origin: "http://localhost:3000" },
         } as never);
         expect(state.authenticated).toBe(false);
+      }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web" }))),
+    );
+
+    const OS_UNIT_TOKEN = "os-unit-token-for-this-unit";
+    const TRUST_PROXY_ENV = { T3CODE_TRUST_PROXY: "1", OS_UNIT_TOKEN };
+    const osHeaders = (
+      token: string | undefined,
+      headers: Record<string, string> = {},
+      device = "laptop",
+    ) => ({
+      host: "t3code.base.example",
+      "x-os-caller": JSON.stringify({ kind: "device", device, actor: "thread-1" }),
+      ...(token === undefined ? {} : { "x-os-unit-token": token }),
+      ...headers,
+    });
+    /** `handler` as a route sees `url` after T3's HTTP edge under the OS env `env`. */
+    const throughOsEdge = <A, E, R>(
+      env: Record<string, string>,
+      url: string,
+      headers: Record<string, string>,
+      handler: (request: HttpServerRequest.HttpServerRequest) => Effect.Effect<A, E, R>,
+    ) =>
+      Effect.gen(function* () {
+        const config = yield* osKernelConfig
+          .parse(ConfigProvider.fromEnv({ env }))
+          .pipe(Effect.orDie);
+        return yield* withOsKernelHeaders(config)(
+          Effect.flatMap(HttpServerRequest.HttpServerRequest, handler),
+        ).pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(new Request(`http://t3code.base.example${url}`, { headers })),
+          ),
+        );
+      });
+
+    it.effect("makes a request the OS kernel forwarded with this unit's token a full session", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const sessions = yield* SessionStore.SessionStore;
+        const forwarded = osHeaders(OS_UNIT_TOKEN, {
+          "x-os-forwarder": "device-forwarder-token",
+          "x-os-actor": "thread-1",
+        });
+        const session = yield* throughOsEdge(TRUST_PROXY_ENV, "/ws", forwarded, (request) =>
+          Effect.gen(function* () {
+            // No route, proxy or stored payload past the edge sees the kernel's headers.
+            for (const name of OS_KERNEL_HEADERS) expect(request.headers[name]).toBeUndefined();
+            const session = yield* serverAuth.authenticateHttpRequest(request);
+            expect((yield* serverAuth.authenticateWebSocketUpgrade(request, "rpc")).sessionId).toBe(
+              session.sessionId,
+            );
+            expect((yield* serverAuth.getSessionState(request)).sessionId).toBe(session.sessionId);
+            expect(yield* serverAuth.authenticateMcpClient(request)).toMatchObject({
+              sessionId: session.sessionId,
+              access: "full-access",
+            });
+            return session;
+          }),
+        );
+        expect(session.scopes).toEqual(AuthAdministrativeClientScopes);
+        const listed = yield* serverAuth.listClientSessions(session.sessionId);
+        expect(listed.map((row) => row.client.label)).toEqual(["OS device laptop"]);
+
+        for (const token of ["wrong-token", undefined, `${OS_UNIT_TOKEN}x`]) {
+          yield* throughOsEdge(TRUST_PROXY_ENV, "/ws", osHeaders(token), (request) =>
+            Effect.gen(function* () {
+              const refused = yield* Effect.flip(serverAuth.authenticateHttpRequest(request));
+              expect(refused._tag).toBe("ServerAuthMissingCredentialError");
+              expect((yield* serverAuth.getSessionState(request)).authenticated).toBe(false);
+            }),
+          );
+        }
+        const crossSite = yield* throughOsEdge(
+          TRUST_PROXY_ENV,
+          "/ws",
+          osHeaders(OS_UNIT_TOKEN, { origin: "https://evil.example" }),
+          (request) => Effect.flip(serverAuth.authenticateHttpRequest(request)),
+        );
+        expect(crossSite._tag).toBe("ServerAuthInvalidCredentialError");
+
+        // A ticket of an OS caller's session holds only while the kernel still vouches for it.
+        const ticket = Redacted.value(
+          (yield* serverAuth.issueWebSocketTicket(session, { use: "rpc" })).ticket,
+        );
+        const upgrade = (env: Record<string, string>, headers: Record<string, string>) =>
+          throughOsEdge(env, `/ws?wsTicket=${ticket}`, headers, (request) =>
+            serverAuth.authenticateWebSocketUpgrade(request, "rpc").pipe(Effect.result),
+          );
+        expect(
+          (yield* upgrade(TRUST_PROXY_ENV, osHeaders(OS_UNIT_TOKEN))).pipe(
+            Result.map((upgraded) => upgraded.sessionId),
+          ),
+        ).toEqual(Result.succeed(session.sessionId));
+        for (const [env, headers] of [
+          [TRUST_PROXY_ENV, { host: "t3code.base.example" }],
+          [TRUST_PROXY_ENV, osHeaders("rotated-token")],
+          [{ OS_UNIT_TOKEN }, osHeaders(OS_UNIT_TOKEN)],
+          [TRUST_PROXY_ENV, osHeaders(OS_UNIT_TOKEN, {}, "phone")],
+          [TRUST_PROXY_ENV, osHeaders(OS_UNIT_TOKEN, { origin: "https://evil.example" })],
+        ] as const) {
+          expect(Result.isFailure(yield* upgrade(env, headers))).toBe(true);
+        }
+
+        // Revoking it in Sharing & access holds: the kernel's word no longer makes a session.
+        expect(yield* sessions.revoke(session.sessionId)).toBe(true);
+        expect(yield* sessions.verifyOsProxyCaller({ kind: "device", device: "laptop" })).toEqual(
+          Option.none(),
+        );
+      }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web" }))),
+    );
+
+    it.effect.each([
+      ["trust-proxy off", { OS_UNIT_TOKEN: OS_UNIT_TOKEN }],
+      ["no unit token", { T3CODE_TRUST_PROXY: "1" }],
+    ] as const)("ignores the OS kernel's headers with %s", ([, env]) =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        yield* throughOsEdge(env, "/ws", osHeaders(OS_UNIT_TOKEN), (request) =>
+          Effect.gen(function* () {
+            const refused = yield* Effect.flip(serverAuth.authenticateHttpRequest(request));
+            expect(refused._tag).toBe("ServerAuthMissingCredentialError");
+            expect((yield* Effect.flip(serverAuth.authenticateMcpClient(request)))._tag).toBe(
+              "ServerAuthMissingCredentialError",
+            );
+          }),
+        );
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web" }))),
     );
 

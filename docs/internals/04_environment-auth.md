@@ -45,6 +45,18 @@ model.
 
 ## Non-standard principals
 
+- **An OS kernel's caller (fork, off unless `T3CODE_TRUST_PROXY=1`).** Run as a unit of the
+  Executor OS, the kernel has checked the device or unit before it forwards a request. A request
+  carrying its caller and this unit's token ([`OsKernel.ts`](../../apps/server/src/os/OsKernel.ts),
+  compared in constant time) and no `Authorization` header is that caller's full-access session:
+  one row per device, unit instance or base ([`OsProxyAuth.ts`](../../apps/server/src/auth/OsProxyAuth.ts)),
+  listed and revocable like any other. On `/mcp` it is a full-access client. The kernel's cookie
+  rides along on every forwarded request, so the browser-origin check for cookies applies to it too.
+  A global router middleware ([`OsCaller.ts`](../../apps/server/src/os/OsCaller.ts)) reads the
+  kernel's headers once and removes them before any route runs, so the unit token never reaches a
+  proxy, webhook payload or log; auth reads the verified caller it leaves in context. A WebSocket
+  ticket of such a session counts only on a request the kernel forwarded for the same caller.
+
 - **Guest links are not sessions.** [GuestShareService](../../apps/server/src/guest/GuestShareService.ts)
   issues HMAC tokens bound to one share in the thread projection—never `SessionStore` rows—so no
   RPC, WebSocket, or MCP route can accept one. Closing, replacing, or archiving the share revokes

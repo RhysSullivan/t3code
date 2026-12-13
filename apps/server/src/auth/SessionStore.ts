@@ -31,6 +31,13 @@ import type {
 } from "./EnvironmentAuth.ts";
 import * as PayloadSigner from "./PayloadSigner.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
+import type { OsPrincipal } from "../os/OsKernel.ts";
+import {
+  OS_PROXY_SESSION_EXPIRES_AT,
+  OS_PROXY_SESSION_SUBJECT,
+  osProxyClient,
+  osProxySessionId,
+} from "./OsProxyAuth.ts";
 import {
   REUSABLE_DEV_SESSION_EXPIRES_AT,
   REUSABLE_DEV_SESSION_PREFIX,
@@ -65,6 +72,17 @@ export interface VerifiedSession {
   readonly runtimeModeCeiling?: RuntimeMode;
   /** An MCP client that is another T3 Code environment's peer link. */
   readonly peerLink?: true;
+}
+
+/** A request the OS kernel forwarded for a caller it vouches for (trust-proxy). */
+export interface OsProxySession {
+  readonly sessionId: AuthSessionId;
+  readonly subject: string;
+  readonly method: ServerAuthSessionMethod;
+  readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
+  readonly expiresAt: DateTime.DateTime;
+  readonly label: string;
+  readonly caller: OsPrincipal;
 }
 
 export interface VerifiedWebSocketTicket extends VerifiedSession {
@@ -460,6 +478,13 @@ export class SessionStore extends Context.Service<
     readonly verifyWebSocketToken: (
       token: string,
     ) => Effect.Effect<VerifiedWebSocketTicket, SessionCredentialError>;
+    /**
+     * The session of a caller the OS kernel vouched for (trust-proxy), created on first use.
+     * None when that session was revoked here.
+     */
+    readonly verifyOsProxyCaller: (
+      caller: OsPrincipal,
+    ) => Effect.Effect<Option.Option<OsProxySession>, SessionCredentialInternalError>;
     readonly listActive: () => Effect.Effect<
       ReadonlyArray<AuthClientSession>,
       SessionCredentialInternalError
@@ -1152,6 +1177,52 @@ const make = Effect.gen(function* () {
     } satisfies VerifiedWebSocketTicket;
   });
 
+  const verifyOsProxyCaller: SessionStore["Service"]["verifyOsProxyCaller"] = Effect.fn(
+    "SessionStore.verifyOsProxyCaller",
+  )(function* (caller) {
+    const sessionId = osProxySessionId(caller);
+    const read = authSessions
+      .getById({ sessionId })
+      .pipe(
+        Effect.mapError((cause) => new SessionCredentialVerificationError({ sessionId, cause })),
+      );
+    let row = yield* read;
+    if (Option.isNone(row)) {
+      yield* authSessions
+        .createIfAbsent({
+          sessionId,
+          subject: OS_PROXY_SESSION_SUBJECT,
+          scopes: AuthAdministrativeClientScopes,
+          method: "browser-session-cookie",
+          client: {
+            ...osProxyClient(caller),
+            ipAddress: null,
+            userAgent: null,
+            os: null,
+            browser: null,
+          },
+          issuedAt: yield* DateTime.now,
+          expiresAt: OS_PROXY_SESSION_EXPIRES_AT,
+        })
+        .pipe(Effect.mapError((cause) => new SessionCredentialIssueError({ sessionId, cause })));
+      row = yield* read;
+    }
+    if (Option.isNone(row) || row.value.revokedAt !== null) return Option.none();
+    yield* Effect.annotateCurrentSpan({
+      "os.caller": row.value.client.label,
+      ...(caller.actor === undefined ? {} : { "os.actor": caller.actor }),
+    });
+    return Option.some({
+      sessionId,
+      subject: row.value.subject,
+      method: row.value.method,
+      scopes: row.value.scopes,
+      expiresAt: row.value.expiresAt,
+      label: row.value.client.label ?? OS_PROXY_SESSION_SUBJECT,
+      caller,
+    } satisfies OsProxySession);
+  });
+
   const listActive: SessionStore["Service"]["listActive"] = Effect.fn("SessionStore.listActive")(
     function* () {
       const now = yield* DateTime.now;
@@ -1344,6 +1415,7 @@ const make = Effect.gen(function* () {
     verify,
     issueWebSocketToken,
     verifyWebSocketToken,
+    verifyOsProxyCaller,
     listActive,
     awaitInvalidation,
     get streamChanges() {
