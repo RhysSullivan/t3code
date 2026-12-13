@@ -1,11 +1,11 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Owns Playwright resources and their idle timer outside the Effect runtime.
-import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts";
+import { DEFAULT_BROWSER_PROFILE_ID, INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts";
 import { constVoid } from "effect/Function";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import type { Browser, BrowserContext, CDPSession } from "playwright-core";
+import type { Browser, BrowserContext, CDPSession, Page } from "playwright-core";
 
 import { sandboxDisabled } from "./PreviewBrowserHost.ts";
 
@@ -68,6 +68,14 @@ interface Options {
   /** Closes the shared browser once it has held no context for this long. */
   readonly idleBrowserMs?: number;
   readonly onContextClose?: (context: BrowserContext) => void;
+  /**
+   * Profiles are someone's own browser, reached over CDP, instead of browsers launched here.
+   * Their sign-ins are not this server's: it never closes, clears or reconfigures those contexts.
+   */
+  readonly remote?: {
+    readonly account: (profileId: string) => string;
+    readonly endpoint: (account: string) => Promise<string>;
+  };
 }
 
 const UA_PLATFORMS: Partial<Record<NodeJS.Platform, string>> = {
@@ -141,6 +149,11 @@ export class ServerBrowserContexts {
   private closing: Promise<void> | undefined;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private pendingSharedContexts = 0;
+  private readonly remoteBrowsers = new Map<string, Promise<Browser>>();
+  private readonly personalContexts = new WeakSet<BrowserContext>();
+  private readonly remoteAccounts = new WeakMap<Browser, string>();
+  /** Per account, the tabs this server opened that are still open in that browser. */
+  private readonly remoteTargets = new Map<string, Set<string>>();
 
   constructor(options: Options) {
     this.options = options;
@@ -180,6 +193,77 @@ export class ServerBrowserContexts {
     }
   }
 
+  /** A remote browser's own context, which holds that person's sign-ins and tabs. */
+  isPersonal(context: BrowserContext) {
+    return this.personalContexts.has(context);
+  }
+
+  /**
+   * Whether a closed page's remote browser went away, as opposed to the page closing. Playwright
+   * reports a dropped socket as the page closing first and the browser disconnecting a turn later.
+   */
+  async lostConnection(page: Page) {
+    const browser = page.context().browser();
+    if (!this.options.remote || !browser) return false;
+    await new Promise((resolve) => setImmediate(resolve));
+    return !browser.isConnected();
+  }
+
+  /** Remembers a tab this server opened in a remote browser, to close it after a reconnect. */
+  async track(page: Page, cdp: CDPSession) {
+    const browser = page.context().browser();
+    const account = browser ? this.remoteAccounts.get(browser) : undefined;
+    if (account === undefined) return;
+    const { targetInfo } = await cdp.send("Target.getTargetInfo");
+    const targets = this.remoteTargets.get(account) ?? new Set();
+    this.remoteTargets.set(account, targets);
+    targets.add(targetInfo.targetId);
+    page.once("close", () => {
+      void this.lostConnection(page).then((lost) => {
+        if (!lost) targets.delete(targetInfo.targetId);
+      });
+    });
+  }
+
+  private remoteBrowser(account: string) {
+    const { remote } = this.options;
+    if (!remote) throw new Error("No remote browser is configured.");
+    const cached = this.remoteBrowsers.get(account);
+    if (cached) return cached;
+    const forget = () => {
+      if (this.remoteBrowsers.get(account) === connecting) this.remoteBrowsers.delete(account);
+    };
+    // Asks for the endpoint on every connect, since a browser that came back may listen elsewhere.
+    const connecting = remote.endpoint(account).then(async (endpoint) => {
+      const { chromium } = loadPlaywright();
+      // Without noDefaults Playwright re-routes downloads and emulates media on the person's tabs.
+      const browser = await chromium
+        .connectOverCDP(endpoint, { timeout: 15_000, noDefaults: true })
+        .catch((cause: unknown) => {
+          const reason = (cause instanceof Error ? cause.message : String(cause)).split("\n")[0];
+          throw new Error(`Could not reach the browser for account "${account}": ${reason}`, {
+            cause,
+          });
+        });
+      browser.on("disconnected", forget);
+      this.remoteAccounts.set(browser, account);
+      // Tabs opened before a dropped connection are still open there, and nothing would close them.
+      const stale = this.remoteTargets.get(account);
+      if (stale?.size) {
+        const session = await browser.newBrowserCDPSession();
+        for (const targetId of stale) {
+          await session.send("Target.closeTarget", { targetId }).catch(constVoid);
+        }
+        await session.detach().catch(constVoid);
+        stale.clear();
+      }
+      return browser;
+    });
+    this.remoteBrowsers.set(account, connecting);
+    void connecting.catch(forget);
+    return connecting;
+  }
+
   private sharedBrowser() {
     if (!this.browser) {
       const launched = this.launchOptions().then(async ({ executable, ...options }) => {
@@ -202,6 +286,12 @@ export class ServerBrowserContexts {
   }
 
   private async sharedContext(options?: Parameters<Browser["newContext"]>[0]) {
+    const { remote } = this.options;
+    if (remote) {
+      return (await this.remoteBrowser(remote.account(DEFAULT_BROWSER_PROFILE_ID))).newContext(
+        options,
+      );
+    }
     clearTimeout(this.idleTimer);
     this.pendingSharedContexts++;
     const launched = this.sharedBrowser();
@@ -248,9 +338,11 @@ export class ServerBrowserContexts {
           if (this.contexts.get(key) === pending) this.contexts.delete(key);
           this.options.onContextClose?.(context);
         });
-        for (const page of context.pages()) await page.close().catch(constVoid);
+        if (!this.isPersonal(context)) {
+          for (const page of context.pages()) await page.close().catch(constVoid);
+        }
         if (this.closing) {
-          await context.close().catch(constVoid);
+          if (!this.isPersonal(context)) await context.close().catch(constVoid);
           throw new Error("The preview browser is closed.");
         }
         return context;
@@ -266,6 +358,13 @@ export class ServerBrowserContexts {
     const contextOptions = { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 };
     if (isolationKey !== undefined || profileId === INCOGNITO_BROWSER_PROFILE_ID) {
       return this.sharedContext(contextOptions);
+    }
+    if (this.options.remote) {
+      const browser = await this.remoteBrowser(this.options.remote.account(profileId));
+      const context = browser.contexts()[0];
+      if (!context) throw new Error("The remote browser has no default context.");
+      this.personalContexts.add(context);
+      return context;
     }
     const directory = this.profileDirectory(profileId);
     await NodeFSP.mkdir(directory, { recursive: true });
@@ -317,6 +416,11 @@ export class ServerBrowserContexts {
 
   async clearProfile(profileId: string) {
     if (profileId === INCOGNITO_BROWSER_PROFILE_ID) return;
+    if (this.options.remote) {
+      throw new Error(
+        `Profile "${profileId}" is the account "${this.options.remote.account(profileId)}" in your own browser. Sign out there instead.`,
+      );
+    }
     const key = JSON.stringify([profileId, null]);
     const existing = this.clearing.get(key);
     if (existing) return existing;
@@ -346,8 +450,15 @@ export class ServerBrowserContexts {
     clearTimeout(this.idleTimer);
     await Promise.allSettled([
       ...this.clearing.values(),
-      ...[...this.contexts.values()].map(async (pending) => (await pending).close()),
+      ...[...this.contexts.values()].map(async (pending) => {
+        const context = await pending;
+        if (!this.isPersonal(context)) await context.close();
+      }),
     ]);
+    // Disconnects and drops the contexts this server created; the browser itself keeps running.
+    await Promise.allSettled(
+      [...this.remoteBrowsers.values()].map(async (pending) => (await pending).close()),
+    );
     const browser = await this.browser?.catch(() => undefined);
     await browser?.close().catch(constVoid);
     this.contexts.clear();
