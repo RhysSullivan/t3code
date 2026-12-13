@@ -50,6 +50,12 @@ export const baseDirFlag = Flag.String("base-dir").pipe(
   ),
   Flag.optional,
 );
+const secretsDirFlag = Flag.String("secrets-dir").pipe(
+  Flag.withDescription(
+    "Keep secrets and browser profiles here instead of under the data directory (equivalent to T3CODE_SECRETS_DIR).",
+  ),
+  Flag.optional,
+);
 const devUrlFlag = Flag.String("dev-url").pipe(
   Flag.withSchema(Schema.URLFromString),
   Flag.withDescription("Dev web URL to proxy/redirect to (equivalent to VITE_DEV_SERVER_URL)."),
@@ -202,6 +208,7 @@ export interface CliServerFlags {
   readonly port: Option.Option<number>;
   readonly host: Option.Option<string>;
   readonly baseDir: Option.Option<string>;
+  readonly secretsDir: Option.Option<string>;
   readonly cwd: Option.Option<string>;
   readonly devUrl: Option.Option<URL>;
   readonly noBrowser: Option.Option<boolean>;
@@ -232,6 +239,7 @@ export const sharedServerCommandFlags = {
   port: portFlag,
   host: hostFlag,
   baseDir: baseDirFlag,
+  secretsDir: secretsDirFlag,
   cwd: Argument.String("cwd").pipe(
     Argument.withDescription(
       "Working directory for provider sessions (defaults to the current directory).",
@@ -251,6 +259,71 @@ export const sharedServerCommandFlags = {
 const resolveOptionPrecedence = <Value>(
   ...values: ReadonlyArray<Option.Option<Value>>
 ): Option.Option<Value> => Option.firstSomeOf(values);
+
+/**
+ * The secrets root from `--secrets-dir` or `T3CODE_SECRETS_DIR`, recorded in the base dir so a
+ * later command without the variable opens the same store instead of minting keys in the base dir.
+ * Whatever would put secrets back in the base dir fails: a root inside it, or a pointer that is a
+ * symlink or cannot be read or written.
+ */
+export const resolveSecretsRoot = Effect.fn("config.resolveSecretsRoot")(function* (
+  flag: Option.Option<string> = Option.none(),
+  baseDir?: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const refuse = (cause: string) => new CliError.UserError({ cause });
+  const checked = (root: string) => {
+    if (!path.isAbsolute(root))
+      return Effect.fail(refuse(`The secrets root ${root} is not absolute.`));
+    if (baseDir === undefined) return Effect.succeed(root);
+    const relative = path.relative(path.resolve(baseDir), root);
+    return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+      ? Effect.succeed(root)
+      : Effect.fail(refuse(`The secrets root ${root} is inside the base dir ${baseDir}.`));
+  };
+  const pointer = baseDir === undefined ? undefined : path.join(baseDir, SECRETS_ROOT_POINTER);
+  const env = yield* Config.String("T3CODE_SECRETS_DIR").pipe(Config.option);
+  const value = resolveOptionPrecedence(flag, env).pipe(
+    Option.filter((dir) => dir.trim().length > 0),
+  );
+  if (Option.isNone(value)) {
+    if (pointer === undefined) return undefined;
+    const unreadable = (cause: unknown) =>
+      refuse(`Could not read the secrets root recorded in ${pointer}: ${String(cause)}`);
+    const info = yield* fs.lstat(pointer).pipe(
+      Effect.asSome,
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeedNone),
+      Effect.mapError(unreadable),
+    );
+    if (Option.isNone(info)) return undefined;
+    if (info.value.type !== "File") {
+      return yield* refuse(`${pointer} is not a regular file; remove it or pass --secrets-dir.`);
+    }
+    const recorded = (yield* fs.readFileString(pointer).pipe(Effect.mapError(unreadable))).trim();
+    return recorded.length === 0 ? undefined : yield* checked(recorded);
+  }
+  const root = yield* checked(path.resolve(yield* expandHomePath(value.value.trim())));
+  if (pointer !== undefined) {
+    const directory = path.dirname(pointer);
+    yield* Effect.gen(function* () {
+      yield* fs.makeDirectory(directory, { recursive: true });
+      const temporary = yield* fs.makeTempFile({ directory, prefix: ".secrets-root-" });
+      yield* fs
+        .writeFileString(temporary, root)
+        .pipe(
+          Effect.andThen(fs.rename(temporary, pointer)),
+          Effect.ensuring(fs.remove(temporary, { force: true }).pipe(Effect.ignore)),
+        );
+    }).pipe(
+      Effect.mapError((cause) =>
+        refuse(`Could not record the secrets root in ${pointer}: ${String(cause)}`),
+      ),
+    );
+  }
+  return root;
+});
+const SECRETS_ROOT_POINTER = "secrets-root";
 
 const loadPersistedObservabilitySettings = Effect.fn(function* (settingsPath: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -274,7 +347,7 @@ export const normalizeServerCwdArgument = Effect.fn("config.normalizeServerCwdAr
 });
 
 export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(function* (
-  flags: CliServerFlags,
+  flags: Omit<CliServerFlags, "secretsDir"> & Partial<Pick<CliServerFlags, "secretsDir">>,
   cliLogLevel: Option.Option<LogLevel.LogLevel>,
   options?: {
     readonly startupPresentation?: ServerConfig.StartupPresentation;
@@ -297,6 +370,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     port: flags.port ?? Option.none(),
     host: flags.host ?? Option.none(),
     baseDir: flags.baseDir ?? Option.none(),
+    secretsDir: flags.secretsDir ?? Option.none(),
     cwd: flags.cwd ?? Option.none(),
     devUrl: flags.devUrl ?? Option.none(),
     noBrowser: flags.noBrowser ?? Option.none(),
@@ -344,6 +418,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   const cwd = path.resolve(yield* expandHomePath(rawCwd));
   const derivedPaths = yield* ServerConfig.deriveServerPaths(baseDir, devUrl, {
     baseDirIsExplicit: Option.isSome(explicitBaseDir),
+    secretsRoot: yield* resolveSecretsRoot(normalizedFlags.secretsDir, baseDir),
   });
   // An interactive CLI must not start over a discovered server. Lifetime locking
   // and supervisor handoff are separate; this preflight cannot arbitrate two starts.

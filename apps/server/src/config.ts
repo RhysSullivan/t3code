@@ -57,10 +57,22 @@ export interface ServerDerivedPaths {
   readonly environmentIdPath: string;
   readonly serverRuntimeStatePath: string;
   readonly secretsDir: string;
+  /**
+   * The state folder for files that hold credentials (secrets, device hub and daemon tokens):
+   * `stateDir`, or its mirror under the secrets root when one is set.
+   */
+  readonly secretStateDir: string;
+  /** Preview browser profiles hold cookies and sign-ins, so they live beside the secrets. */
+  readonly serverBrowserProfilesDir: string;
 }
 
 export interface DeriveServerPathsOptions {
   readonly baseDirIsExplicit?: boolean;
+  /**
+   * `T3CODE_SECRETS_DIR`: a private root for secret-bearing files, mirroring the base dir's
+   * state folder name, so the base dir itself can live in a shared or synced tree.
+   */
+  readonly secretsRoot?: string | undefined;
 }
 
 export class ServerConfig extends Context.Service<
@@ -149,7 +161,7 @@ export const deriveServerPaths = Effect.fn(function* (
   devUrl: ServerConfig["Service"]["devUrl"],
   options: DeriveServerPathsOptions = {},
 ): Effect.fn.Return<ServerDerivedPaths, never, Path.Path> {
-  const { join } = yield* Path.Path;
+  const { basename, join } = yield* Path.Path;
   const stateDir = join(
     baseDir,
     devUrl !== undefined && !options.baseDirIsExplicit ? "dev" : "userdata",
@@ -159,6 +171,8 @@ export const deriveServerPaths = Effect.fn(function* (
   const logsDir = join(stateDir, "logs");
   const providerLogsDir = join(logsDir, "provider");
   const providerStatusCacheDir = join(baseDir, "caches");
+  const secretStateDir =
+    options.secretsRoot === undefined ? stateDir : join(options.secretsRoot, basename(stateDir));
   return {
     stateDir,
     dbPath,
@@ -179,7 +193,9 @@ export const deriveServerPaths = Effect.fn(function* (
     anonymousIdPath: join(stateDir, "anonymous-id"),
     environmentIdPath: join(stateDir, "environment-id"),
     serverRuntimeStatePath: join(stateDir, "server-runtime.json"),
-    secretsDir: join(stateDir, "secrets"),
+    secretsDir: join(secretStateDir, "secrets"),
+    secretStateDir,
+    serverBrowserProfilesDir: join(secretStateDir, "server-browser", "profiles"),
   };
 });
 

@@ -346,7 +346,8 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   const stopHub = (hub: HubProcess | undefined) =>
     hub ? Scope.close(hub.scope, Exit.void).pipe(Effect.ignore) : Effect.void;
 
-  const hubStatePath = () => path.join(agentDeviceStateDir(path, config.stateDir), "hub.json");
+  const hubStatePath = () =>
+    path.join(agentDeviceStateDir(path, config.secretStateDir), "hub.json");
 
   const isProcessAlive = (pid: number) =>
     Effect.sync(() => {
@@ -437,10 +438,10 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     yield* reapStaleHub;
     const stamp = yield* emulatorStamp;
     yield* fs
-      .makeDirectory(agentDeviceStateDir(path, config.stateDir), { recursive: true })
+      .makeDirectory(agentDeviceStateDir(path, config.secretStateDir), { recursive: true })
       .pipe(Effect.ignore);
-    // The hub records its token in this folder, kept with the rest of the server's state.
-    const hubStateDir = path.join(config.stateDir, "device", "hub");
+    // The hub records its token in this folder, kept with the server's other credentials.
+    const hubStateDir = path.join(config.secretStateDir, "device", "hub");
     yield* fs.makeDirectory(hubStateDir, { recursive: true, mode: 0o700 }).pipe(Effect.ignore);
     const port = yield* net.reserveLoopbackPort("127.0.0.1").pipe(
       Effect.mapError(
@@ -595,7 +596,8 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       Effect.catchCause((cause) => Effect.logWarning("Device hub supervisor failed", { cause })),
     );
 
-  const daemonFilePath = () => path.join(agentDeviceStateDir(path, config.stateDir), "daemon.json");
+  const daemonFilePath = () =>
+    path.join(agentDeviceStateDir(path, config.secretStateDir), "daemon.json");
 
   const readDaemonFile = Effect.fn("LocalDeviceHost.readDaemonFile")(function* () {
     const raw = yield* fs.readFileString(daemonFilePath());
@@ -611,7 +613,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     | DeviceHost.DeviceHostTimeoutError
     | DeviceHost.AgentDeviceStartError
   > {
-    const stateDir = agentDeviceStateDir(path, config.stateDir);
+    const stateDir = agentDeviceStateDir(path, config.secretStateDir);
     yield* fs.makeDirectory(stateDir, { recursive: true }).pipe(Effect.ignore);
     const existing = yield* readDaemonFile().pipe(Effect.option);
     const daemonEnvironment: NodeJS.ProcessEnv = {
@@ -757,7 +759,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
         "daemon",
         "stop",
         "--state-dir",
-        agentDeviceStateDir(path, config.stateDir),
+        agentDeviceStateDir(path, config.secretStateDir),
       ],
       env: { ...hostEnvironment, AGENT_DEVICE_NO_UPDATE_NOTIFIER: "1" },
       timeout: Duration.seconds(10),
