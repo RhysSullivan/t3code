@@ -74,6 +74,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import { FetchHttpClient } from "effect/http";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type {
   BrowserContext,
@@ -88,6 +89,8 @@ import { PENDING_ATTACHMENT_THREAD_SEGMENT } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as OsBrowser from "../os/OsBrowser.ts";
+import * as OsKernel from "../os/OsKernel.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
@@ -769,6 +772,9 @@ const make = Effect.gen(function* () {
   ]);
   const agentScope = yield* AgentScope;
   const launchersDir = NodePath.join(config.stateDir, "server-browser", "launchers");
+  const os = yield* OsKernel.osKernelConfig;
+  const browserAccount = yield* OsBrowser.osBrowserAccount;
+  const remote = os.enabled;
 
   const tabs = new Map<string, ServerTab>();
   const pendingTabs = new Map<
@@ -813,10 +819,37 @@ const make = Effect.gen(function* () {
         }),
       ),
     onContextClose: (context) => {
+      // Someone's own context closes only when the connection drops; its pages say so themselves.
+      if (remote && contexts.isPersonal(context)) return;
       for (const tab of tabs.values()) {
         if (tab.page.context() === context) dropTab(tab, true);
       }
     },
+    // Under the OS, a profile is an account and its browser is the person's own, on this device.
+    ...(remote
+      ? {
+          remote: {
+            account: (profileId: string) =>
+              profileId === DEFAULT_BROWSER_PROFILE_ID || profileId === INCOGNITO_BROWSER_PROFILE_ID
+                ? browserAccount
+                : profileId,
+            endpoint: (account: string) =>
+              runPromise(
+                OsBrowser.accountsCdp(os, { name: account }).pipe(
+                  Effect.map(({ wsUrl }) => wsUrl),
+                  Effect.mapError(
+                    (error) =>
+                      new ServerBrowserPage.ServerBrowserOperationError({
+                        tag: "PreviewAutomationExecutionError",
+                        message: `The browser for account "${account}" is unavailable: accounts.cdp failed with ${error.tag} (${error.detail}).`,
+                      }),
+                  ),
+                  Effect.provide(FetchHttpClient.layer),
+                ),
+              ),
+          },
+        }
+      : {}),
   });
 
   // Playwright cannot reload a crashed page, so a fresh page takes over its tab.
@@ -1321,8 +1354,10 @@ const make = Effect.gen(function* () {
     }
   };
 
+  // Under the OS a tab is always the account's own browser, never a desktop window's.
+  const desktopAttaches = desktopChannel.available && !remote;
   const desktopRenders = (snapshot: PreviewSessionSnapshot) =>
-    desktopChannel.available && !snapshot.headless
+    desktopAttaches && !snapshot.headless
       ? runPromise(
           Effect.gen(function* () {
             const key = { threadId: snapshot.threadId, tabId: snapshot.tabId };
@@ -1399,7 +1434,8 @@ const make = Effect.gen(function* () {
     const isolatedContext =
       adopted === undefined &&
       desktop === null &&
-      ((snapshot.automationOwner !== undefined && snapshot.profileId === undefined) ||
+      // An agent's tab with no profile is the default account's under the OS, not a blank context.
+      ((snapshot.automationOwner !== undefined && snapshot.profileId === undefined && !remote) ||
         snapshot.profileId === INCOGNITO_BROWSER_PROFILE_ID);
     const context =
       adopted?.page.context() ??
@@ -1414,6 +1450,7 @@ const make = Effect.gen(function* () {
     const page = adopted?.page ?? desktop?.page ?? (await context.newPage());
     if (!desktop) opened.push(() => page.close());
     const cdp = await context.newCDPSession(page);
+    if (remote && !desktop) await contexts.track(page, cdp);
     page.setDefaultTimeout(NAVIGATION_TIMEOUT_MS);
     page.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS);
     const control = new SessionControl(snapshot.automationOwner ?? null, () =>
@@ -1445,7 +1482,7 @@ const make = Effect.gen(function* () {
       },
       isolatedContext,
       desktop: desktop === null ? null : { close: desktop.close },
-      desktopMissed: adopted?.desktopMissed ?? (desktopChannel.available && desktop === null),
+      desktopMissed: adopted?.desktopMissed ?? (desktopAttaches && desktop === null),
       profileId: snapshot.profileId,
       openerTabId: adopted?.openerTabId,
       downloads: [],
@@ -1497,7 +1534,7 @@ const make = Effect.gen(function* () {
     await installPdfDocumentNavigation(cdp, { handleAuthRequests: !desktop });
     // The desktop's page is already a normal browser. A popup's first request
     // precedes this override, so its Sec-CH-UA brands still name HeadlessChrome.
-    if (!desktop) await presentAsChrome(cdp, host);
+    if (!desktop && !remote) await presentAsChrome(cdp, host);
     if (!desktop) await recordCopies(cdp);
     cdp.on("Runtime.bindingCalled", ({ name, executionContextId }) => {
       if (name === TITLE_BINDING) return titleChanged(tab, executionContextId);
@@ -1697,7 +1734,11 @@ const make = Effect.gen(function* () {
       await control.close().catch(constVoid);
       throw new ServerBrowserTabNotFoundError({ threadId: tab.threadId, tabId: tab.tabId });
     }
-    page.on("close", () => dropTab(tab, true));
+    page.on("close", () => {
+      if (!remote) return dropTab(tab, true);
+      // A lost connection keeps the session, so the next use reconnects and reopens it.
+      void contexts.lostConnection(page).then((lost) => dropTab(tab, !lost, lost));
+    });
     page.on("crash", () => reopenCrashedTab(tab));
     tabs.set(key, tab);
     reportLiveTabs();
@@ -1960,7 +2001,8 @@ const make = Effect.gen(function* () {
 
   const preparedContexts = new WeakSet<BrowserContext>();
   const prepareContext = async (context: BrowserContext) => {
-    if (preparedContexts.has(context)) return;
+    // Permission grants override every other permission of someone's own browser.
+    if (preparedContexts.has(context) || (remote && contexts.isPersonal(context))) return;
     preparedContexts.add(context);
     await context.grantPermissions(["clipboard-write"]);
   };
@@ -4257,6 +4299,12 @@ const make = Effect.gen(function* () {
   );
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
+      // Tabs in someone's own browser outlive this server unless it closes them.
+      for (const tab of remote ? tabs.values() : []) {
+        if (!tab.desktop && contexts.isPersonal(tab.page.context())) {
+          await tab.page.close().catch(constVoid);
+        }
+      }
       await contexts.close();
     }),
   );
