@@ -15,6 +15,7 @@ import {
   VcsProcessTimeoutError,
 } from "@t3tools/contracts";
 import type * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
@@ -45,7 +46,7 @@ function harness(
   signedOut: ReadonlyArray<string> = [],
   tokens: Record<string, string> = {},
   activeLogin: string | null = "personal",
-  tokenTimesOut = false,
+  tokenTimesOut: boolean | "keyring" = false,
 ) {
   const calls: Array<ReadonlyArray<string>> = [];
   const answer: SourceControlHost.SourceControlHost["Service"]["process"]["run"] = (input) =>
@@ -99,7 +100,9 @@ function harness(
       };
     });
   const run: typeof answer = (input) =>
-    tokenTimesOut && input.args[0] === "auth"
+    tokenTimesOut &&
+    input.args[0] === "auth" &&
+    (tokenTimesOut === true || input.env?.DBUS_SESSION_BUS_ADDRESS !== "unix:path=/dev/null")
       ? Effect.sync(() => calls.push(input.args)).pipe(
           Effect.andThen(
             new VcsProcessTimeoutError({
@@ -261,6 +264,31 @@ describe("GitHubCredentials", () => {
     },
   );
 
+  it.effect(
+    "recovers a blocked Linux keyring lookup without switching the requested account",
+    () => {
+      const { layer } = harness(
+        { "github.com": { account: "work" } },
+        [],
+        {},
+        "personal",
+        "keyring",
+      );
+      return Effect.gen(function* () {
+        const credentials = yield* GitHubCredentials.GitHubCredentials;
+        const result = yield* credentials.get("github.com");
+        expect(result.account).toBe("work");
+        expect(Redacted.value(result.token)).toBe("token-for-work");
+      }).pipe(
+        Effect.provide(layer),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HostProcess.Environment, {
+          DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+        }),
+      );
+    },
+  );
+
   it.effect("remembers a gh that timed out, so the next readers do not each wait on it", () => {
     const { layer, calls } = harness({}, [], {}, "personal", true);
     const tokenRuns = () => calls.filter((args) => args[0] === "auth").length;
@@ -275,7 +303,7 @@ describe("GitHubCredentials", () => {
       yield* TestClock.adjust("10 seconds");
       yield* Effect.flip(credentials.get("github.com"));
       expect(tokenRuns()).toBe(2);
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Platform, "darwin"));
   });
 
   it.effect("uses a token saved in Settings before GH_TOKEN and gh", () => {

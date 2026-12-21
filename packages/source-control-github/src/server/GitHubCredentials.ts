@@ -211,7 +211,10 @@ export const make = Effect.gen(function* () {
       Effect.orDie,
     );
 
-  const fromGh = (host: string, account: string | undefined) =>
+  const platform = yield* HostProcess.Platform;
+  const headlessLinux =
+    platform === "linux" && !environment.DISPLAY && !environment.WAYLAND_DISPLAY;
+  const readGh = (host: string, account: string | undefined, skipKeyring = false) =>
     process
       .run({
         operation: "GitHubCredentials.get",
@@ -227,6 +230,7 @@ export const make = Effect.gen(function* () {
         // Never let gh print the token into a debug log. gh answers any host but github.com with
         // the enterprise variables, which would undo the GH_HOST restriction above.
         env: {
+          ...(skipKeyring ? { DBUS_SESSION_BUS_ADDRESS: "unix:path=/dev/null" } : {}),
           GH_DEBUG: "",
           GH_PROMPT_DISABLED: "1",
           GH_ENTERPRISE_TOKEN: "",
@@ -254,6 +258,19 @@ export const make = Effect.gen(function* () {
           () => new GitHubNotSignedInError({ host, ...(account === undefined ? {} : { account }) }),
         ),
       );
+
+  // A locked Secret Service can wait forever for a desktop unlock prompt. Let gh try
+  // its file-backed credential for the same login. A failed retry must not turn a
+  // timeout into a signed-out account and silently select another user's token.
+  const fromGh = (host: string, account: string | undefined) =>
+    readGh(host, account).pipe(
+      Effect.catchTags({
+        GitHubCliTimeoutError: (error) =>
+          headlessLinux
+            ? readGh(host, account, true).pipe(Effect.mapError(() => error))
+            : Effect.fail(error),
+      }),
+    );
 
   /** The login gh uses for `host` when none is asked for, read from its config without a request. */
   const activeAccount = (host: string) =>
