@@ -47,6 +47,7 @@ function harness(
   tokens: Record<string, string> = {},
   activeLogin: string | null = "personal",
   tokenTimesOut: boolean | "keyring" = false,
+  loginAtDefaultLookup = activeLogin,
 ) {
   const calls: Array<ReadonlyArray<string>> = [];
   const answer: SourceControlHost.SourceControlHost["Service"]["process"]["run"] = (input) =>
@@ -61,6 +62,7 @@ function harness(
           stderrTruncated: false,
         };
       }
+      if (!input.args.includes("--user")) activeLogin = loginAtDefaultLookup;
       const user = input.args[input.args.indexOf("--user") + 1];
       if (input.args.includes("--user") && user !== undefined && signedOut.includes(user)) {
         return {
@@ -162,6 +164,9 @@ describe("GitHubCredentials", () => {
       const settings = yield* TestSourceControlHost.TestSourceControlHostSettings;
       const active = yield* credentials.get("github.com");
       expect(Redacted.value(active.token)).toBe("active-token");
+      expect(calls.filter((args) => args[0] === "auth")).toEqual([
+        ["auth", "token", "--hostname", "github.com"],
+      ]);
       // gh names its active login, so an error can say whose token was refused.
       expect(active.account).toBe("personal");
       expect(GitHubCredentials.credentialAccessHint(active)).toContain(
@@ -189,7 +194,7 @@ describe("GitHubCredentials", () => {
 
       yield* settings.update({ sourceControlHosts: { github: { hosts: {} } } });
       expect(Redacted.value((yield* credentials.get("github.com")).token)).toBe("active-token");
-      expect(calls).toHaveLength(3);
+      expect(calls).toHaveLength(4);
     }).pipe(Effect.provide(layer));
   });
 
@@ -244,8 +249,27 @@ describe("GitHubCredentials", () => {
       expect(calls).toEqual([
         ["auth", "token", "--hostname", "github.com", "--user", "gone"],
         ["config", "get", "user", "--host", "github.com"],
-        ["auth", "token", "--hostname", "github.com", "--user", "personal"],
+        ["auth", "token", "--hostname", "github.com"],
+        ["config", "get", "user", "--host", "github.com"],
       ]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("does not attribute a fallback token to a rule if gh switches accounts", () => {
+    const { layer } = harness(
+      { "github.com": { owners: { acme: "work" } } },
+      ["work"],
+      {},
+      "work",
+      false,
+      "personal",
+    );
+    return Effect.gen(function* () {
+      const credentials = yield* GitHubCredentials.GitHubCredentials;
+      const credential = yield* credentials.get("github.com", "acme/web");
+      expect(Redacted.value(credential.token)).toBe("active-token");
+      expect(credential.account).toBeUndefined();
+      expect(credential.ruled).toBeUndefined();
     }).pipe(Effect.provide(layer));
   });
 
@@ -289,6 +313,26 @@ describe("GitHubCredentials", () => {
     },
   );
 
+  it.effect("keeps a timed-out pinned account when the file lookup has no credential", () => {
+    const { layer, calls } = harness(
+      { "github.com": { account: "work" } },
+      ["work"],
+      {},
+      "personal",
+      "keyring",
+    );
+    return Effect.gen(function* () {
+      const credentials = yield* GitHubCredentials.GitHubCredentials;
+      const error = yield* Effect.flip(credentials.get("github.com"));
+      expect(error._tag).toBe("GitHubCliTimeoutError");
+      expect(calls.map((args) => args.at(-1))).toEqual(["work", "work"]);
+    }).pipe(
+      Effect.provide(layer),
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.Environment, {}),
+    );
+  });
+
   it.effect("remembers a gh that timed out, so the next readers do not each wait on it", () => {
     const { layer, calls } = harness({}, [], {}, "personal", true);
     const tokenRuns = () => calls.filter((args) => args[0] === "auth").length;
@@ -303,7 +347,7 @@ describe("GitHubCredentials", () => {
       yield* TestClock.adjust("10 seconds");
       yield* Effect.flip(credentials.get("github.com"));
       expect(tokenRuns()).toBe(2);
-    }).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Platform, "darwin"));
+    }).pipe(Effect.provide(layer));
   });
 
   it.effect("uses a token saved in Settings before GH_TOKEN and gh", () => {
